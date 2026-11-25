@@ -31,13 +31,16 @@ in the Historify DuckDB, created on first use.
 from __future__ import annotations
 
 import os
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 from utils.logging import get_logger
 
 logger = get_logger(__name__)
 
 SYNC_JOB_ID = "historify_basket_watchlist_sync"
+#: The one-off run queued after a basket change (see request_sync_soon).
+SYNC_SOON_JOB_ID = "historify_basket_watchlist_sync_soon"
+SYNC_SOON_DELAY_SECONDS = 30
 INTERVAL = "D"
 
 #: The first stored bar may fall a few days after the basket's start date
@@ -309,6 +312,45 @@ def sync_basket_watchlist(dry_run: bool = False, today: date | None = None) -> d
         f"{len(summary['backfill_jobs'])}"
     )
     return summary
+
+
+def request_sync_soon() -> None:
+    """Run the sync shortly after a basket changes, not only at the daily time.
+
+    Called after a basket is created, rebalanced, edited or deleted, so its
+    symbols reach the watchlist (and their history starts downloading) within
+    a minute instead of at the evening run. It is a one-off job on the Historify
+    scheduler, never work inside the request: the sync reads every basket and
+    may start downloads. The job id is fixed and replaced on each call, so a
+    burst of edits collapses into one run after the last of them.
+
+    Never raises: the basket change has already been saved, and the daily run
+    still catches anything this misses.
+    """
+    if not sync_enabled():
+        return
+    try:
+        from services.historify_scheduler_service import get_historify_scheduler
+
+        scheduler = getattr(get_historify_scheduler(), "scheduler", None)
+        if scheduler is None or not scheduler.running:
+            logger.info(
+                "Historify scheduler is not running; basket symbols are added at the daily sync"
+            )
+            return
+        scheduler.add_job(
+            run_scheduled_sync,
+            trigger="date",
+            # Timezone-aware: the server clock is UTC and the scheduler runs in
+            # IST, so a naive time would land 5.5 hours in the past and be
+            # dropped as a missed run.
+            run_date=datetime.now(timezone.utc) + timedelta(seconds=SYNC_SOON_DELAY_SECONDS),
+            id=SYNC_SOON_JOB_ID,
+            replace_existing=True,
+            name="Historify: sync basket symbols after a basket change",
+        )
+    except Exception:
+        logger.exception("Could not queue the basket watchlist sync after a basket change")
 
 
 def run_scheduled_sync() -> None:

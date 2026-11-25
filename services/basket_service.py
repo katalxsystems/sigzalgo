@@ -51,6 +51,15 @@ from utils.logging import get_logger
 logger = get_logger(__name__)
 
 
+def _sync_historify_soon() -> None:
+    """Queue the Historify watchlist sync, so a basket's symbols are added and
+    their history downloaded within a minute of the change rather than at the
+    daily run. Performance reads its prices from Historify."""
+    from services.basket_watchlist_sync_service import request_sync_soon
+
+    request_sync_soon()
+
+
 def _not_found() -> tuple[bool, dict[str, Any], int]:
     return False, {"status": "error", "message": "Basket not found"}, 404
 
@@ -103,6 +112,7 @@ def create_basket(
             },
             409,
         )
+    _sync_historify_soon()
     return True, {"status": "success", "basket": basket}, 201
 
 
@@ -155,6 +165,7 @@ def add_rebalance(
             },
             409,
         )
+    _sync_historify_soon()
     return True, {"status": "success", "version": version}, 201
 
 
@@ -168,12 +179,14 @@ def update_basket(user_id: str, basket_id: int, **fields: Any) -> tuple[bool, di
             {"status": "error", "message": "could not update basket -- name may be taken"},
             409,
         )
+    _sync_historify_soon()  # the benchmark may have changed
     return True, {"status": "success", "basket": basket}, 200
 
 
 def delete_basket(user_id: str, basket_id: int) -> tuple[bool, dict[str, Any], int]:
     if not basket_db.delete_basket(user_id, basket_id):
         return _not_found()
+    _sync_historify_soon()  # its symbols may no longer be needed
     return True, {"status": "success"}, 200
 
 

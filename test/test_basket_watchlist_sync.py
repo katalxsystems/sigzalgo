@@ -201,3 +201,90 @@ def test_the_state_table_round_trips(monkeypatch, tmp_path):
     }
     sync._write_state({}, {("INFY", "NSE")})
     assert sync._read_state() == {}
+
+
+# --- a basket change syncs within a minute, not at the daily run -----------------
+
+
+class _FakeScheduler:
+    running = True
+
+    def __init__(self):
+        self.jobs = {}
+
+    def add_job(self, func, trigger, run_date, id, replace_existing, name):
+        assert replace_existing
+        self.jobs[id] = (func, trigger, run_date)
+
+
+@pytest.fixture
+def scheduler(monkeypatch):
+    import services.historify_scheduler_service as hss
+
+    fake = _FakeScheduler()
+
+    class Holder:
+        scheduler = fake
+
+    monkeypatch.setattr(hss, "get_historify_scheduler", lambda: Holder())
+    monkeypatch.setenv("BASKET_WATCHLIST_SYNC_ENABLED", "TRUE")
+    return fake
+
+
+def test_a_change_queues_one_sync_shortly(scheduler):
+    from datetime import datetime, timezone
+
+    sync.request_sync_soon()
+    sync.request_sync_soon()  # a burst of edits collapses into one run
+
+    assert list(scheduler.jobs) == [sync.SYNC_SOON_JOB_ID]
+    func, trigger, run_date = scheduler.jobs[sync.SYNC_SOON_JOB_ID]
+    assert func is sync.run_scheduled_sync and trigger == "date"
+    # Timezone-aware, or a UTC server and an IST scheduler drop it as missed.
+    assert run_date.tzinfo is not None
+    assert 0 < (run_date - datetime.now(timezone.utc)).total_seconds() <= 60
+
+
+def test_switched_off_queues_nothing(scheduler, monkeypatch):
+    monkeypatch.setenv("BASKET_WATCHLIST_SYNC_ENABLED", "FALSE")
+    sync.request_sync_soon()
+    assert scheduler.jobs == {}
+
+
+def test_a_stopped_scheduler_is_not_an_error(scheduler):
+    scheduler.running = False
+    sync.request_sync_soon()
+    assert scheduler.jobs == {}
+
+
+@pytest.mark.parametrize(
+    ("call", "db_fn", "db_result"),
+    [
+        (lambda s: s.create_basket("u", "B", [{"symbol": "SBIN"}], "2026-01-05"), "create_basket", {"id": 1}),
+        (lambda s: s.add_rebalance("u", 1, [{"symbol": "INFY"}], "2026-02-02"), "add_version", {"id": 2}),
+        (lambda s: s.update_basket("u", 1, benchmark="NIFTY"), "update_basket", {"id": 1}),
+        (lambda s: s.delete_basket("u", 1), "delete_basket", True),
+    ],
+)
+def test_every_basket_change_queues_the_sync(monkeypatch, call, db_fn, db_result):
+    import services.basket_service as bs
+
+    queued = []
+    monkeypatch.setattr(sync, "request_sync_soon", lambda: queued.append(1))
+    monkeypatch.setattr(bs.basket_db, db_fn, lambda *a, **k: db_result)
+    monkeypatch.setattr(bs.basket_db, "get_basket", lambda *a, **k: {"id": 1})
+
+    ok, _payload, _status = call(bs)
+    assert ok and queued == [1]
+
+
+def test_a_refused_change_queues_nothing(monkeypatch):
+    import services.basket_service as bs
+
+    queued = []
+    monkeypatch.setattr(sync, "request_sync_soon", lambda: queued.append(1))
+    monkeypatch.setattr(bs.basket_db, "add_version", lambda *a, **k: None)
+    monkeypatch.setattr(bs.basket_db, "get_basket", lambda *a, **k: {"id": 1})
+
+    ok, _payload, _status = bs.add_rebalance("u", 1, [{"symbol": "INFY"}], "2026-02-02")
+    assert not ok and queued == []
