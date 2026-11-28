@@ -166,3 +166,75 @@ class TestOwnershipAndLifecycle:
         basket_db.create_basket("alice", "Core", HOLDINGS_V1, date(2024, 1, 1))
         other = basket_db.create_basket("alice", "Other", HOLDINGS_V1, date(2024, 1, 1))
         assert basket_db.update_basket("alice", other["id"], name="Core") is None
+
+
+class TestCreateConflictReason:
+    def test_reports_a_taken_name(self):
+        basket_db.create_basket("alice", "Core", HOLDINGS_V1, date(2024, 1, 1))
+        assert basket_db.create_conflict_reason("alice", "Core") == "name_taken"
+
+    def test_reports_the_basket_cap(self, monkeypatch):
+        monkeypatch.setattr(basket_db, "MAX_BASKETS_PER_USER", 1)
+        basket_db.create_basket("alice", "Core", HOLDINGS_V1, date(2024, 1, 1))
+        assert basket_db.create_conflict_reason("alice", "Another") == "limit"
+
+    def test_unknown_when_neither_applies(self):
+        assert basket_db.create_conflict_reason("alice", "Core") == "unknown"
+
+    def test_default_cap_is_500(self):
+        assert basket_db.MAX_BASKETS_PER_USER == 500
+
+
+class TestTransferBasket:
+    def test_moves_basket_with_id_and_versions(self):
+        created = basket_db.create_basket("alice", "Core", HOLDINGS_V1, date(2024, 1, 1))
+        basket_id = created["id"]
+        basket_db.add_version("alice", basket_id, HOLDINGS_V1, date(2024, 2, 1))
+
+        moved, reason = basket_db.transfer_basket("alice", "bob", basket_id)
+
+        assert reason is None
+        assert moved["id"] == basket_id
+        assert basket_db.get_basket("alice", basket_id) is None
+        bobs = basket_db.get_basket("bob", basket_id)
+        assert bobs is not None
+        assert [v["version_number"] for v in bobs["versions"]] == [1, 2]
+        assert [v["effective_date"] for v in bobs["versions"]] == ["2024-01-01", "2024-02-01"]
+
+    def test_not_found_for_a_basket_the_caller_does_not_own(self):
+        created = basket_db.create_basket("alice", "Core", HOLDINGS_V1, date(2024, 1, 1))
+        assert basket_db.transfer_basket("bob", "carol", created["id"]) == (None, "not_found")
+        assert basket_db.transfer_basket("alice", "bob", 999999) == (None, "not_found")
+        assert basket_db.get_basket("alice", created["id"]) is not None
+
+    def test_refuses_a_name_taken_in_the_target_account(self):
+        created = basket_db.create_basket("alice", "Core", HOLDINGS_V1, date(2024, 1, 1))
+        basket_db.create_basket("bob", "Core", HOLDINGS_V1, date(2024, 1, 1))
+
+        assert basket_db.transfer_basket("alice", "bob", created["id"]) == (None, "name_taken")
+        assert basket_db.get_basket("alice", created["id"]) is not None
+
+    def test_can_rename_on_the_way_to_avoid_a_clash(self):
+        created = basket_db.create_basket("alice", "Core", HOLDINGS_V1, date(2024, 1, 1))
+        basket_db.create_basket("bob", "Core", HOLDINGS_V1, date(2024, 1, 1))
+
+        moved, reason = basket_db.transfer_basket("alice", "bob", created["id"], name="Core #7")
+
+        assert reason is None
+        assert moved["name"] == "Core #7"
+        assert basket_db.get_basket("bob", created["id"])["name"] == "Core #7"
+
+    def test_refuses_when_the_target_is_at_the_basket_cap(self, monkeypatch):
+        monkeypatch.setattr(basket_db, "MAX_BASKETS_PER_USER", 1)
+        created = basket_db.create_basket("alice", "Core", HOLDINGS_V1, date(2024, 1, 1))
+        basket_db.create_basket("bob", "Other", HOLDINGS_V1, date(2024, 1, 1))
+
+        assert basket_db.transfer_basket("alice", "bob", created["id"]) == (None, "limit")
+        assert basket_db.get_basket("alice", created["id"]) is not None
+
+    def test_transfer_to_the_current_owner_is_a_no_op(self):
+        created = basket_db.create_basket("alice", "Core", HOLDINGS_V1, date(2024, 1, 1))
+        moved, reason = basket_db.transfer_basket("alice", "alice", created["id"])
+        assert reason is None
+        assert moved["id"] == created["id"]
+        assert basket_db.get_basket("alice", created["id"]) is not None

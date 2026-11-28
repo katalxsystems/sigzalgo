@@ -106,14 +106,61 @@ def create_basket(
     if basket is None:
         return (
             False,
-            {
-                "status": "error",
-                "message": "could not create basket -- name taken, or the per-user limit was reached",
-            },
+            {"status": "error", "message": _create_conflict_message(user_id, name)},
             409,
         )
     _sync_historify_soon()
     return True, {"status": "success", "basket": basket}, 201
+
+
+def _create_conflict_message(user_id: str, name: str) -> str:
+    # Callers (e.g. the Signalz CMS) retry a "name taken" with another name,
+    # so the two refusals must be told apart -- retrying a full account only
+    # fails again with a less clear error.
+    reason = basket_db.create_conflict_reason(user_id, name)
+    if reason == "name_taken":
+        return "could not create basket -- name taken"
+    if reason == "limit":
+        return (
+            "could not create basket -- the per-user limit of "
+            f"{basket_db.MAX_BASKETS_PER_USER} baskets was reached"
+        )
+    return "could not create basket -- name taken, or the per-user limit was reached"
+
+
+def transfer_basket(
+    from_user_id: str,
+    to_user_id: str,
+    basket_id: int,
+    *,
+    name: str | None = None,
+) -> tuple[bool, dict[str, Any], int]:
+    """Hand a basket, version history and all, to another platform user."""
+    basket, reason = basket_db.transfer_basket(from_user_id, to_user_id, basket_id, name=name)
+    if basket is not None:
+        return True, {"status": "success", "basket": basket}, 200
+    if reason == "not_found":
+        return _not_found()
+    if reason == "name_taken":
+        return (
+            False,
+            {
+                "status": "error",
+                "message": "could not transfer basket -- name taken in the target account",
+            },
+            409,
+        )
+    if reason == "limit":
+        return (
+            False,
+            {
+                "status": "error",
+                "message": "could not transfer basket -- the target account has reached the "
+                f"per-user limit of {basket_db.MAX_BASKETS_PER_USER} baskets",
+            },
+            409,
+        )
+    return False, {"status": "error", "message": "could not transfer basket"}, 500
 
 
 def list_baskets(user_id: str) -> tuple[bool, dict[str, Any], int]:

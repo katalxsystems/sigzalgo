@@ -30,6 +30,7 @@ from services.basket_service import (
     get_basket,
     list_baskets,
     run_basket_backtest,
+    transfer_basket,
     update_basket,
 )
 from services.portfolio_service import MAX_SYMBOLS
@@ -156,6 +157,13 @@ class BasketUpdateSchema(Schema):
     )
 
 
+class BasketTransferSchema(Schema):
+    apikey = fields.Str(required=True, validate=validate.Length(min=1, max=256))
+    target_apikey = fields.Str(required=True, validate=validate.Length(min=1, max=256))
+    basket_id = fields.Int(required=True)
+    name = fields.Str(load_default=None, allow_none=True, validate=validate.Length(min=1, max=120))
+
+
 class BasketBacktestSchema(Schema):
     apikey = fields.Str(required=True, validate=validate.Length(min=1, max=256))
     basket_id = fields.Int(required=True)
@@ -168,6 +176,7 @@ create_schema = BasketCreateSchema()
 id_schema = BasketIdSchema()
 rebalance_schema = BasketRebalanceSchema()
 update_schema = BasketUpdateSchema()
+transfer_schema = BasketTransferSchema()
 backtest_schema = BasketBacktestSchema()
 
 
@@ -310,6 +319,39 @@ class BasketDelete(Resource):
             return error
 
         _ok, payload, status = delete_basket(user_id, data["basket_id"])
+        return _dispatch(_ok, payload, status)
+
+
+@api.route("/transfer", strict_slashes=False)
+class BasketTransfer(Resource):
+    @limiter.limit(API_RATE_LIMIT)
+    def post(self):
+        """Move a basket, with its whole version history, to another user.
+
+        The caller must hold a key for *both* sides: ``apikey`` for the
+        current owner and ``target_apikey`` for the new one, so a single
+        leaked key can neither give a basket away nor take one. The basket
+        keeps its id and versions; ``name`` optionally renames it on the way.
+        """
+        try:
+            data = transfer_schema.load(request.json or {})
+        except ValidationError as err:
+            return _failure(err.messages, 400)
+
+        user_id, error = _resolve_owner(data["apikey"])
+        if error:
+            return error
+
+        target_account_id = verify_api_key(data["target_apikey"])
+        if target_account_id is None:
+            return _failure("Invalid target_apikey", 403)
+        target_user_id = get_owner_username(target_account_id)
+        if target_user_id is None:
+            return _failure("Could not resolve the account owner for target_apikey.", 403)
+
+        _ok, payload, status = transfer_basket(
+            user_id, target_user_id, data["basket_id"], name=data["name"]
+        )
         return _dispatch(_ok, payload, status)
 
 
