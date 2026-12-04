@@ -104,13 +104,40 @@ class TestAddVersion:
         basket = basket_db.get_basket("alice", basket_id)
         assert len(basket["versions"]) == 2
 
-    def test_rejects_effective_date_not_moving_forward(self):
+    def test_rejects_an_effective_date_before_the_latest_version(self):
         created = basket_db.create_basket("alice", "Core", HOLDINGS_V1, date(2024, 2, 1))
         basket_id = created["id"]
-        same_day = basket_db.add_version("alice", basket_id, HOLDINGS_V1, date(2024, 2, 1))
         earlier = basket_db.add_version("alice", basket_id, HOLDINGS_V1, date(2024, 1, 1))
-        assert same_day is None
         assert earlier is None
+
+    def test_a_same_day_rebalance_updates_the_latest_version_in_place(self):
+        """The CMS edits a basket twice on one day; the second edit used to be
+        refused, so its new symbols never reached Historify."""
+        created = basket_db.create_basket("alice", "Core", HOLDINGS_V1, date(2024, 1, 1))
+        basket_id = created["id"]
+        basket_db.add_version("alice", basket_id, HOLDINGS_V1, date(2024, 2, 1))
+        corrected = [
+            {"symbol": "A", "exchange": "NSE", "weight": 50},
+            {"symbol": "D", "exchange": "NSE", "weight": 50},
+        ]
+
+        version = basket_db.add_version("alice", basket_id, corrected, date(2024, 2, 1))
+
+        assert version["amended"] is True
+        assert version["version_number"] == 2
+        basket = basket_db.get_basket("alice", basket_id)
+        assert len(basket["versions"]) == 2
+        latest = basket["versions"][-1]
+        assert {h["symbol"] for h in latest["holdings"]} == {"A", "D"}
+        # The diff is against the version before it, not against itself.
+        assert latest["change_summary"]["added"] == ["D"]
+        assert latest["change_summary"]["removed"] == ["B"]
+
+    def test_a_same_day_correction_is_allowed_at_the_version_cap(self, monkeypatch):
+        monkeypatch.setattr(basket_db, "MAX_VERSIONS_PER_BASKET", 1)
+        created = basket_db.create_basket("alice", "Core", HOLDINGS_V1, date(2024, 1, 1))
+        corrected = [{"symbol": "A", "exchange": "NSE", "weight": 100}]
+        assert basket_db.add_version("alice", created["id"], corrected, date(2024, 1, 1))
 
     def test_rejects_unknown_or_unowned_basket(self):
         created = basket_db.create_basket("alice", "Core", HOLDINGS_V1, date(2024, 1, 1))

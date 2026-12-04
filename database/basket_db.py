@@ -308,8 +308,9 @@ def add_version(
     Record a manual rebalance as a new version.
 
     None when the basket is missing/not owned, holdings are empty, the cap is
-    reached, or ``effective_date`` does not move strictly forward from the
-    latest version -- manual rebalances are a timeline, not a free-form edit.
+    reached, or ``effective_date`` is before the latest version -- manual
+    rebalances are a timeline, not a free-form edit. A date equal to the latest
+    version's replaces that version's holdings in place (``"amended": True``).
     """
     holdings = _normalise_holdings(holdings)[:MAX_SYMBOLS_PER_VERSION]
     if not holdings:
@@ -320,24 +321,49 @@ def add_version(
         if not basket:
             return None
 
-        count = db_session.query(PortfolioBasketVersion).filter_by(basket_id=basket.id).count()
-        if count >= MAX_VERSIONS_PER_BASKET:
-            logger.warning("Version cap reached for basket %s (%d versions)", basket_id, count)
-            return None
-
         latest = (
             db_session.query(PortfolioBasketVersion)
             .filter_by(basket_id=basket.id)
             .order_by(PortfolioBasketVersion.version_number.desc())
             .first()
         )
-        if latest and effective_date <= latest.effective_date:
+        if latest and effective_date == latest.effective_date:
+            # A second change on the same day corrects that day's composition:
+            # two versions cannot share a date, and refusing it left the CMS's
+            # edit silently unsaved (its new symbols never reached Historify).
+            before = (
+                db_session.query(PortfolioBasketVersion)
+                .filter_by(basket_id=basket.id, version_number=latest.version_number - 1)
+                .first()
+            )
+            previous_holdings = json.loads(before.holdings_json) if before else []
+            latest.holdings_json = json.dumps(holdings)
+            latest.change_summary_json = json.dumps(_diff_holdings(previous_holdings, holdings))
+            if note is not None:
+                latest.note = note
+            basket.updated_at = datetime.utcnow()
+            db_session.commit()
+            logger.info(
+                "Basket %s: updated version %s (%s) in place, same-day rebalance",
+                basket_id,
+                latest.version_number,
+                effective_date,
+            )
+            return {**_serialize_version(latest), "amended": True}
+
+        if latest and effective_date < latest.effective_date:
             logger.warning(
-                "Rebalance date %s does not move forward from basket %s's latest version (%s)",
+                "Rebalance date %s is before basket %s's latest version (%s)",
                 effective_date,
                 basket_id,
                 latest.effective_date,
             )
+            return None
+
+        # After the same-day case: an in-place update adds no version.
+        count = db_session.query(PortfolioBasketVersion).filter_by(basket_id=basket.id).count()
+        if count >= MAX_VERSIONS_PER_BASKET:
+            logger.warning("Version cap reached for basket %s (%d versions)", basket_id, count)
             return None
 
         previous_holdings = json.loads(latest.holdings_json) if latest else []

@@ -207,13 +207,14 @@ def add_rebalance(
             False,
             {
                 "status": "error",
-                "message": "could not add a rebalance -- effective_date must be strictly "
-                "after the basket's latest version, or the per-basket version limit was reached",
+                "message": "could not add a rebalance -- effective_date is before the "
+                "basket's latest version, or the per-basket version limit was reached",
             },
             409,
         )
     _sync_historify_soon()
-    return True, {"status": "success", "version": version}, 201
+    # Same-day rebalance: the latest version was updated, not a new one created.
+    return True, {"status": "success", "version": version}, 200 if version.get("amended") else 201
 
 
 def update_basket(user_id: str, basket_id: int, **fields: Any) -> tuple[bool, dict[str, Any], int]:
