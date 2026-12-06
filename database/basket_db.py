@@ -49,8 +49,10 @@ Base.query = db_session.query_property()
 #: MAX_SYMBOLS in services/portfolio_service.py, which this cap matches.
 MAX_SYMBOLS_PER_VERSION = 50
 
-#: Enough baskets for several strategies without becoming a second watchlist.
-MAX_BASKETS_PER_USER = 50
+#: Per platform user. Sized for an integration account (e.g. the Signalz CMS's
+#: shared key) that holds baskets on behalf of many advisers, not just one
+#: person's strategies.
+MAX_BASKETS_PER_USER = 500
 
 #: A basket rebalanced weekly for four years is still under this.
 MAX_VERSIONS_PER_BASKET = 200
@@ -306,8 +308,9 @@ def add_version(
     Record a manual rebalance as a new version.
 
     None when the basket is missing/not owned, holdings are empty, the cap is
-    reached, or ``effective_date`` does not move strictly forward from the
-    latest version -- manual rebalances are a timeline, not a free-form edit.
+    reached, or ``effective_date`` is before the latest version -- manual
+    rebalances are a timeline, not a free-form edit. A date equal to the latest
+    version's replaces that version's holdings in place (``"amended": True``).
     """
     holdings = _normalise_holdings(holdings)[:MAX_SYMBOLS_PER_VERSION]
     if not holdings:
@@ -318,24 +321,49 @@ def add_version(
         if not basket:
             return None
 
-        count = db_session.query(PortfolioBasketVersion).filter_by(basket_id=basket.id).count()
-        if count >= MAX_VERSIONS_PER_BASKET:
-            logger.warning("Version cap reached for basket %s (%d versions)", basket_id, count)
-            return None
-
         latest = (
             db_session.query(PortfolioBasketVersion)
             .filter_by(basket_id=basket.id)
             .order_by(PortfolioBasketVersion.version_number.desc())
             .first()
         )
-        if latest and effective_date <= latest.effective_date:
+        if latest and effective_date == latest.effective_date:
+            # A second change on the same day corrects that day's composition:
+            # two versions cannot share a date, and refusing it left the CMS's
+            # edit silently unsaved (its new symbols never reached Historify).
+            before = (
+                db_session.query(PortfolioBasketVersion)
+                .filter_by(basket_id=basket.id, version_number=latest.version_number - 1)
+                .first()
+            )
+            previous_holdings = json.loads(before.holdings_json) if before else []
+            latest.holdings_json = json.dumps(holdings)
+            latest.change_summary_json = json.dumps(_diff_holdings(previous_holdings, holdings))
+            if note is not None:
+                latest.note = note
+            basket.updated_at = datetime.utcnow()
+            db_session.commit()
+            logger.info(
+                "Basket %s: updated version %s (%s) in place, same-day rebalance",
+                basket_id,
+                latest.version_number,
+                effective_date,
+            )
+            return {**_serialize_version(latest), "amended": True}
+
+        if latest and effective_date < latest.effective_date:
             logger.warning(
-                "Rebalance date %s does not move forward from basket %s's latest version (%s)",
+                "Rebalance date %s is before basket %s's latest version (%s)",
                 effective_date,
                 basket_id,
                 latest.effective_date,
             )
+            return None
+
+        # After the same-day case: an in-place update adds no version.
+        count = db_session.query(PortfolioBasketVersion).filter_by(basket_id=basket.id).count()
+        if count >= MAX_VERSIONS_PER_BASKET:
+            logger.warning("Version cap reached for basket %s (%d versions)", basket_id, count)
             return None
 
         previous_holdings = json.loads(latest.holdings_json) if latest else []
@@ -401,6 +429,88 @@ def update_basket(user_id: str, basket_id: int, **fields) -> dict | None:
         logger.exception("Could not update basket %s for %s", basket_id, user_id)
         db_session.rollback()
         return None
+
+
+def create_conflict_reason(user_id: str, name: str) -> str:
+    """Why create_basket() refused ``name`` for ``user_id``: ``"name_taken"``,
+    ``"limit"`` (MAX_BASKETS_PER_USER reached), or ``"unknown"``. Read after
+    the fact so create_basket() keeps its plain ``dict | None`` contract."""
+    try:
+        name = (name or "").strip()
+        if name and db_session.query(PortfolioBasket).filter_by(user_id=user_id, name=name).first():
+            return "name_taken"
+        if (
+            db_session.query(PortfolioBasket).filter_by(user_id=user_id).count()
+            >= MAX_BASKETS_PER_USER
+        ):
+            return "limit"
+    except Exception:
+        logger.exception("Could not work out why basket %s was refused for %s", name, user_id)
+        db_session.rollback()
+    return "unknown"
+
+
+def transfer_basket(
+    from_user_id: str,
+    to_user_id: str,
+    basket_id: int,
+    *,
+    name: str | None = None,
+) -> tuple[dict | None, str | None]:
+    """Move a basket, with its whole version history, to another platform user.
+
+    Ownership is the single ``user_id`` column, so this keeps the basket's id,
+    versions and timestamps. ``name`` optionally renames it on the way, for
+    when its current name is already taken in the target account.
+
+    Returns ``(basket, None)`` on success, or ``(None, reason)`` with reason
+    ``"not_found"`` (missing, or not owned by ``from_user_id``),
+    ``"name_taken"``, ``"limit"`` (target at MAX_BASKETS_PER_USER) or
+    ``"error"``. Moving to the current owner is a no-op success.
+    """
+    try:
+        basket = (
+            db_session.query(PortfolioBasket).filter_by(id=basket_id, user_id=from_user_id).first()
+        )
+        if not basket:
+            return None, "not_found"
+
+        new_name = (name or "").strip() or basket.name
+
+        if from_user_id == to_user_id:
+            if new_name == basket.name:
+                return _serialize_basket(basket, with_versions=False), None
+            # Same owner, only a rename: the clash check below still applies.
+
+        clash = (
+            db_session.query(PortfolioBasket)
+            .filter(
+                PortfolioBasket.user_id == to_user_id,
+                PortfolioBasket.name == new_name,
+                PortfolioBasket.id != basket_id,
+            )
+            .first()
+        )
+        if clash:
+            return None, "name_taken"
+
+        if from_user_id != to_user_id:
+            count = db_session.query(PortfolioBasket).filter_by(user_id=to_user_id).count()
+            if count >= MAX_BASKETS_PER_USER:
+                return None, "limit"
+
+        basket.user_id = to_user_id
+        basket.name = new_name
+        basket.updated_at = datetime.utcnow()
+        db_session.commit()
+        logger.info("Basket %s transferred from %s to %s", basket_id, from_user_id, to_user_id)
+        return _serialize_basket(basket, with_versions=False), None
+    except Exception:
+        logger.exception(
+            "Could not transfer basket %s from %s to %s", basket_id, from_user_id, to_user_id
+        )
+        db_session.rollback()
+        return None, "error"
 
 
 def delete_basket(user_id: str, basket_id: int) -> bool:

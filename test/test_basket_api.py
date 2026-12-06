@@ -63,6 +63,7 @@ def holdings_body(**overrides):
         ("/basket/update", {"apikey": "key", "basket_id": 1, "name": "New"}),
         ("/basket/delete", {"apikey": "key", "basket_id": 1}),
         ("/basket/backtest", {"apikey": "key", "basket_id": 1}),
+        ("/basket/transfer", {"apikey": "key", "target_apikey": "other", "basket_id": 1}),
     ],
 )
 def test_every_endpoint_rejects_an_invalid_api_key(client, monkeypatch, path, body):
@@ -201,3 +202,103 @@ def test_update_rejects_empty_body(client, monkeypatch):
 
     assert response.status_code == 400
     assert "no fields to update" in response.get_json()["message"]
+
+
+def _owners(monkeypatch, keys):
+    """Map each API key to its own account and owner: key -> (account, owner)."""
+    monkeypatch.setattr(
+        basket_api, "verify_api_key", lambda key: keys[key][0] if key in keys else None
+    )
+    owners = dict(keys.values())
+    monkeypatch.setattr(basket_api, "get_owner_username", lambda account_id: owners.get(account_id))
+
+
+def test_transfer_resolves_both_owners_and_passes_the_rename(client, monkeypatch):
+    _owners(
+        monkeypatch,
+        {"ra-key": ("alice_angel_1", "alice"), "shared-key": ("cms_angel_1", "cms")},
+    )
+    captured = {}
+
+    def transfer(from_user_id, to_user_id, basket_id, name=None):
+        captured.update(
+            from_user_id=from_user_id, to_user_id=to_user_id, basket_id=basket_id, name=name
+        )
+        return True, {"status": "success", "basket": {"id": basket_id}}, 200
+
+    monkeypatch.setattr(basket_api, "transfer_basket", transfer)
+
+    response = client.post(
+        "/basket/transfer",
+        json={
+            "apikey": "shared-key",
+            "target_apikey": "ra-key",
+            "basket_id": 18,
+            "name": "Core #7",
+        },
+    )
+
+    assert response.status_code == 200
+    assert captured == {
+        "from_user_id": "cms",
+        "to_user_id": "alice",
+        "basket_id": 18,
+        "name": "Core #7",
+    }
+
+
+def test_transfer_refuses_an_invalid_target_key(client, monkeypatch):
+    _owners(monkeypatch, {"shared-key": ("cms_angel_1", "cms")})
+
+    def should_not_run(*_a, **_k):
+        raise AssertionError("transfer_basket must not run without a valid target key")
+
+    monkeypatch.setattr(basket_api, "transfer_basket", should_not_run)
+
+    response = client.post(
+        "/basket/transfer",
+        json={"apikey": "shared-key", "target_apikey": "bogus", "basket_id": 18},
+    )
+
+    assert response.status_code == 403
+    assert response.get_json()["message"] == "Invalid target_apikey"
+
+
+def test_transfer_refuses_a_target_key_with_no_owner(client, monkeypatch):
+    _owners(
+        monkeypatch,
+        {"shared-key": ("cms_angel_1", "cms"), "orphan-key": ("orphan_account", None)},
+    )
+
+    def should_not_run(*_a, **_k):
+        raise AssertionError("transfer_basket must not run for an ownerless target key")
+
+    monkeypatch.setattr(basket_api, "transfer_basket", should_not_run)
+
+    response = client.post(
+        "/basket/transfer",
+        json={"apikey": "shared-key", "target_apikey": "orphan-key", "basket_id": 18},
+    )
+
+    assert response.status_code == 403
+    assert "target_apikey" in response.get_json()["message"]
+
+
+def test_transfer_of_a_basket_the_caller_does_not_own_is_a_404(client, monkeypatch):
+    _owners(
+        monkeypatch,
+        {"ra-key": ("alice_angel_1", "alice"), "shared-key": ("cms_angel_1", "cms")},
+    )
+    monkeypatch.setattr(
+        basket_api,
+        "transfer_basket",
+        lambda *_a, **_k: (False, {"status": "error", "message": "Basket not found"}, 404),
+    )
+
+    response = client.post(
+        "/basket/transfer",
+        json={"apikey": "shared-key", "target_apikey": "ra-key", "basket_id": 999},
+    )
+
+    assert response.status_code == 404
+    assert response.get_json()["message"] == "Basket not found"

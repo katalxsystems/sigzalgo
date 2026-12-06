@@ -116,6 +116,11 @@ def get_quotes_with_auth(
         - Response data (dict)
         - HTTP status code (int)
     """
+    # A broker's own name for the contract is mapped to the OpenAlgo symbol.
+    from database.symbol_alias import canonical_symbol
+
+    symbol = canonical_symbol(symbol, exchange)
+
     # Validate symbol and exchange before making broker API call
     is_valid, error_msg = validate_symbol_exchange(symbol, exchange)
     if not is_valid:

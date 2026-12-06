@@ -106,6 +106,12 @@ def get_history_with_auth(
         - Response data (dict)
         - HTTP status code (int)
     """
+    # A broker's own name for the contract (the CMS sends Angel's) is
+    # accepted and mapped to the OpenAlgo symbol.
+    from database.symbol_alias import canonical_symbol
+
+    symbol = canonical_symbol(symbol, exchange)
+
     # Validate symbol and exchange before making broker API call
     is_valid, error_msg = validate_symbol_exchange(symbol, exchange)
     if not is_valid:

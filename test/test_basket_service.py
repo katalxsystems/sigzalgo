@@ -133,3 +133,43 @@ def test_run_basket_backtest_includes_benchmark_when_set(monkeypatch):
     assert status == 200
     assert len(payload["benchmark_equity"]) > 0
     assert payload["benchmark_equity"][0]["value"] == pytest.approx(100_000.0)
+
+
+HOLDINGS = [{"symbol": "A", "exchange": "NSE", "weight": 100}]
+
+
+@pytest.fixture
+def no_historify_sync(monkeypatch):
+    monkeypatch.setattr(basket_service, "_sync_historify_soon", lambda: None)
+
+
+def test_create_tells_a_taken_name_apart_from_the_basket_cap(monkeypatch, no_historify_sync):
+    ok, _payload, _status = basket_service.create_basket("alice", "Core", HOLDINGS, "2024-01-01")
+    assert ok
+
+    ok, payload, status = basket_service.create_basket("alice", "Core", HOLDINGS, "2024-01-01")
+    assert (ok, status) == (False, 409)
+    assert payload["message"] == "could not create basket -- name taken"
+
+    monkeypatch.setattr(basket_db, "MAX_BASKETS_PER_USER", 1)
+    ok, payload, status = basket_service.create_basket("alice", "Other", HOLDINGS, "2024-01-01")
+    assert (ok, status) == (False, 409)
+    assert "per-user limit of 1 baskets" in payload["message"]
+    assert "name taken" not in payload["message"]
+
+
+def test_transfer_maps_refusals_to_status_codes(no_historify_sync):
+    _ok, created, _status = basket_service.create_basket("alice", "Core", HOLDINGS, "2024-01-01")
+    basket_id = created["basket"]["id"]
+    basket_service.create_basket("bob", "Core", HOLDINGS, "2024-01-01")
+
+    assert basket_service.transfer_basket("carol", "bob", basket_id)[2] == 404
+
+    ok, payload, status = basket_service.transfer_basket("alice", "bob", basket_id)
+    assert (ok, status) == (False, 409)
+    assert "name taken" in payload["message"]
+
+    ok, payload, status = basket_service.transfer_basket("alice", "bob", basket_id, name="Core #2")
+    assert (ok, status) == (True, 200)
+    assert payload["basket"]["name"] == "Core #2"
+    assert basket_db.get_basket("bob", basket_id) is not None

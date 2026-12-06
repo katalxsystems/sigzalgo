@@ -32,6 +32,12 @@ def load_symbols_to_cache(broker: str) -> bool:
         # Load all symbols into cache
         success = load_cache_for_broker(broker)
 
+        # A fresh master contract may now hold broker names that were cached
+        # as unknown (database/symbol_alias.py).
+        from database.symbol_alias import clear_aliases
+
+        clear_aliases()
+
         if success:
             load_time = time.time() - start_time
             stats = get_cache_stats(broker)
