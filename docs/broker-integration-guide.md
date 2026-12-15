@@ -1433,7 +1433,8 @@ Study these implementations for the pattern closest to your broker:
 |---------|-----------------|-----------|
 | **OAuth2 (simple)** | `broker/zerodha/` | Cleanest OAuth2 implementation |
 | **OAuth2 + checksum** | `broker/fyers/` | SHA-256 checksum in auth |
-| **TOTP credentials** | `broker/angel/` | Username + PIN + TOTP |
+| **TOTP credentials** | `broker/mstock/` | Password + TOTP |
+| **Redirect returning the session** | `broker/angel/` | Tokens arrive in the callback URL; state checked, then verified against the profile |
 | **XTS dual-auth** | `broker/iifl/` | Interactive + market data auth |
 | **OAuth + consent** | `broker/dhan/` | Multi-step consent flow |
 | **OTP-based** | `broker/definedge/` | Server-generated OTP |

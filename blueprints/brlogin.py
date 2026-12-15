@@ -203,10 +203,43 @@ def broker_callback(broker, para=None):
 
     elif broker == "angel":
         if request.method == "GET":
-            # Redirect to React TOTP page
-            return redirect("/broker/angel/totp")
+            from broker.angel.api.auth_api import authenticate_redirect, build_login_url
+
+            if not request.args:
+                # Start: send the browser to Angel One's own login page, which
+                # returns here with auth_token, feed_token and our state.
+                state = secrets.token_urlsafe(32)
+                session["angel_login"] = {"state": state, "account_id": account_id}
+                api_key = get_broker_api_key(account_id, broker=broker)
+                return redirect(build_login_url(api_key, _oauth_redirect_uri(broker), state))
+
+            # Angel returns a live session in the URL, not a code bound to our
+            # app secret. Without this check a crafted link could attach
+            # somebody else's Angel account to this one. Single use.
+            pending = session.pop("angel_login", None) or {}
+            if (
+                not pending.get("state")
+                or not secrets.compare_digest(
+                    pending["state"].encode(), request.args.get("state", "").encode()
+                )
+                or pending.get("account_id") != account_id
+            ):
+                return handle_auth_failure(
+                    "This Angel One login has expired or was not started from here. "
+                    "Please connect again.",
+                    forward_url="broker.html",
+                )
+
+            auth_token, feed_token, user_id, error_message = authenticate_redirect(
+                request.args.get("auth_token"),
+                request.args.get("feed_token"),
+                account_id=account_id,
+            )
+            forward_url = "broker.html"
 
         elif request.method == "POST":
+            # Client ID + PIN + TOTP, still posted by CMS versions that log in
+            # without a browser. The web UI uses the redirect above.
             clientcode = request.form.get("userid") or request.form.get("clientid")
             broker_pin = request.form.get("pin")
             totp_code = request.form.get("totp")

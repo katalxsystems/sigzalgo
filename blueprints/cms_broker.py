@@ -242,6 +242,12 @@ def _dhan_url(account_id, api_key, redirect_uri, state):
     return login_url, None
 
 
+def _angel_url(account_id, api_key, redirect_uri, state):
+    from broker.angel.api.auth_api import build_login_url
+
+    return build_login_url(api_key, redirect_uri, state), None
+
+
 def _noren_url(base_url):
     # Shoonya, Zebu and TradeSmart: BROKER_API_KEY is userid:::client_id.
     def build(account_id, api_key, redirect_uri, state):
@@ -251,6 +257,7 @@ def _noren_url(base_url):
 
 
 LOGIN_URL_BUILDERS = {
+    "angel": _angel_url,
     "zerodha": _zerodha_url,
     "upstox": _upstox_url,
     "fyers": _fyers_url,
@@ -334,6 +341,16 @@ def exchange_callback(broker, account_id, params, redirect_uri):
             is_valid, validation_error = test_auth_token(auth_token)
             if not is_valid:
                 return None, None, None, f"Dhan login could not be verified: {validation_error}"
+    elif broker == "angel":
+        # Angel returns the session itself; there is no code to exchange.
+        token = _first(params, "auth_token")
+        if not token:
+            return None, None, None, "Angel One login was not completed. Please try again."
+        from broker.angel.api.auth_api import authenticate_redirect
+
+        auth_token, feed_token, user_id, error = authenticate_redirect(
+            token, _first(params, "feed_token"), account_id=account_id
+        )
     elif broker in ("shoonya", "zebu", "tradesmart"):
         code = _first(params, "code", "request_token", "request-token")
         if not code:

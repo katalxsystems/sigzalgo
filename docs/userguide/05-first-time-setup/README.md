@@ -114,7 +114,7 @@ Each broker has different requirements. Here's a quick reference:
 | Broker | What You Need | Where to Get |
 |--------|--------------|--------------|
 | Zerodha | API Key, Secret | [Kite Connect](https://kite.trade) |
-| Angel One | API Key, Client Code | [Angel SmartAPI](https://smartapi.angelbroking.com) |
+| Angel One | API Key (set the app's Redirect URL to `https://<your-domain>/angel/callback`) | [Angel SmartAPI](https://smartapi.angelbroking.com) |
 | Dhan | Client ID, Access Token | [Dhan API](https://api.dhan.co) |
 | Fyers | App ID, Secret | [Fyers API](https://myapi.fyers.in) |
 | Upstox | API Key, Secret | [Upstox Developer](https://api.upstox.com) |

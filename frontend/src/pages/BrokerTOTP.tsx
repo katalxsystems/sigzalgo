@@ -66,23 +66,6 @@ const brokerFields: Record<string, BrokerConfig> = {
     ],
     callbackUrl: '/aliceblue/callback',
   },
-  angel: {
-    fields: [
-      { name: 'userid', label: 'Client ID', type: 'text', placeholder: 'Enter your Client ID' },
-      { name: 'pin', label: 'PIN', type: 'password', placeholder: 'Enter your PIN (min 4 digits)' },
-      {
-        name: 'totp',
-        label: 'TOTP',
-        type: 'text',
-        placeholder: 'Enter 6-digit TOTP',
-        maxLength: 6,
-        pattern: '[0-9]{6}',
-        inputMode: 'numeric',
-        hint: 'Get TOTP from your authenticator app',
-      },
-    ],
-    callbackUrl: '/angel/callback',
-  },
   definedge: {
     fields: [
       {
@@ -314,7 +297,6 @@ const brokerNames: Record<string, string> = {
   fivepaisa: '5Paisa',
   '5paisa': '5Paisa',
   aliceblue: 'AliceBlue',
-  angel: 'Angel One',
   definedge: 'Definedge Securities',
   firstock: 'Firstock',
   indmoney: 'IndMoney (INDstocks)',

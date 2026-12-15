@@ -21,7 +21,7 @@ _URL_CREDENTIAL = re.compile(
 _QUERY_CREDENTIAL = re.compile(
     r"(?P<prefix>[?&](?:"
     r"api[_-]?session|token(?:[_-]?id)?|request[_-]?token|auth[_-]?code|"
-    r"access[_-]?token|session|code"
+    r"access[_-]?token|auth[_-]?token|feed[_-]?token|refresh[_-]?token|session|code"
     r")=)[^&#\s'\"<>]+",
     flags=re.IGNORECASE,
 )
