@@ -173,3 +173,40 @@ def test_transfer_maps_refusals_to_status_codes(no_historify_sync):
     assert (ok, status) == (True, 200)
     assert payload["basket"]["name"] == "Core #2"
     assert basket_db.get_basket("bob", basket_id) is not None
+
+
+# --- a script may appear only once --------------------------------------------------
+
+REPEATED = [
+    {"symbol": "NDTV", "exchange": "NSE", "weight": 20},
+    {"symbol": "CCL", "exchange": "NSE", "weight": 80},
+    {"symbol": "ndtv", "exchange": "nse", "weight": 0},  # the CMS resent the old list
+]
+
+
+def test_create_refuses_a_script_listed_twice(monkeypatch):
+    monkeypatch.setattr(basket_service, "_sync_historify_soon", lambda: None)
+    ok, payload, status = basket_service.create_basket("alice", "Dup", REPEATED, "2026-12-03")
+    assert not ok and status == 400
+    assert "NDTV (NSE) x2" in payload["message"]
+    assert basket_db.list_baskets("alice") == []
+
+
+def test_rebalance_refuses_a_script_listed_twice_and_keeps_the_basket(monkeypatch):
+    monkeypatch.setattr(basket_service, "_sync_historify_soon", lambda: None)
+    created = basket_db.create_basket(
+        "alice", "Core", [{"symbol": "NDTV", "exchange": "NSE", "weight": 100}], date(2026, 12, 3)
+    )
+    ok, payload, status = basket_service.add_rebalance("alice", created["id"], REPEATED, "2026-12-04")
+    assert not ok and status == 400 and "NDTV" in payload["message"]
+    assert len(basket_db.get_basket("alice", created["id"])["versions"]) == 1
+
+
+def test_the_same_symbol_on_two_exchanges_is_two_scripts(monkeypatch):
+    monkeypatch.setattr(basket_service, "_sync_historify_soon", lambda: None)
+    holdings = [
+        {"symbol": "SBIN", "exchange": "NSE", "weight": 50},
+        {"symbol": "SBIN", "exchange": "BSE", "weight": 50},
+    ]
+    ok, _payload, status = basket_service.create_basket("alice", "Both", holdings, "2026-12-03")
+    assert ok and status == 201

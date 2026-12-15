@@ -60,6 +60,36 @@ def _sync_historify_soon() -> None:
     request_sync_soon()
 
 
+def _duplicate_holdings_error(holdings: list[dict[str, Any]]) -> tuple[bool, dict[str, Any], int] | None:
+    """Refuse a holdings list naming the same script more than once.
+
+    The CMS sent the previous holdings and the new ones in one list (NDTV three
+    times, CCL three times), and they were stored as given. Each copy carried
+    its own weight, so which one the basket holds is undefined: the change
+    summary read NDTV as 20 -> 0. Guessing (first, last, sum) would quietly
+    store a basket nobody asked for, so the caller is told instead.
+    """
+    from collections import Counter
+
+    counts = Counter(
+        (str(h.get("symbol", "")).strip().upper(), str(h.get("exchange", "NSE")).strip().upper())
+        for h in holdings
+    )
+    repeated = [f"{sym} ({exch}) x{n}" for (sym, exch), n in sorted(counts.items()) if n > 1]
+    if not repeated:
+        return None
+    return (
+        False,
+        {
+            "status": "error",
+            "message": "Each script can appear only once in a basket. Repeated: "
+            + ", ".join(repeated)
+            + ". Send the full new list, with one weight per script.",
+        },
+        400,
+    )
+
+
 def _not_found() -> tuple[bool, dict[str, Any], int]:
     return False, {"status": "error", "message": "Basket not found"}, 404
 
@@ -87,6 +117,9 @@ def create_basket(
             },
             400,
         )
+    duplicate = _duplicate_holdings_error(holdings)
+    if duplicate:
+        return duplicate
     try:
         parsed_date = date.fromisoformat(effective_date)
     except (TypeError, ValueError):
@@ -193,6 +226,9 @@ def add_rebalance(
             },
             400,
         )
+    duplicate = _duplicate_holdings_error(holdings)
+    if duplicate:
+        return duplicate
     try:
         parsed_date = date.fromisoformat(effective_date)
     except (TypeError, ValueError):
