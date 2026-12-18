@@ -16,7 +16,7 @@ import { useAuthStore } from '@/stores/authStore'
 
 // All supported brokers with their display names and auth types
 const allBrokers = [
-  { id: 'fivepaisa', name: '5 Paisa', authType: 'totp' },
+  { id: 'fivepaisa', name: '5 Paisa', authType: 'oauth' },
   { id: 'fivepaisaxts', name: '5 Paisa (XTS)', authType: 'totp' },
   { id: 'aliceblue', name: 'Alice Blue', authType: 'totp' },
   { id: 'angel', name: 'Angel One', authType: 'oauth' },

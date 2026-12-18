@@ -79,6 +79,27 @@ def _sahi_totp_from_request(account_id):
     return value
 
 
+def _start_redirect_login(broker, account_id):
+    """Remember that this browser is connecting ``account_id``; returns the state to send."""
+    state = secrets.token_urlsafe(32)
+    session[f"{broker}_login"] = {"state": state, "account_id": account_id}
+    return state
+
+
+def _finish_redirect_login(broker, account_id, state):
+    """Whether this browser started the login now returning. Single use.
+
+    Without it a crafted link could attach somebody else's broker session to
+    this account.
+    """
+    pending = session.pop(f"{broker}_login", None) or {}
+    return bool(
+        pending.get("state")
+        and secrets.compare_digest(pending["state"].encode(), (state or "").encode())
+        and pending.get("account_id") == account_id
+    )
+
+
 @brlogin_bp.route("/<broker>/callback", methods=["POST", "GET"])
 @limiter.limit(LOGIN_RATE_LIMIT_MIN)
 @limiter.limit(LOGIN_RATE_LIMIT_HOUR)
@@ -188,10 +209,33 @@ def broker_callback(broker, para=None):
 
     if broker == "fivepaisa":
         if request.method == "GET":
-            # Redirect to React TOTP page
-            return redirect("/broker/fivepaisa/totp")
+            from broker.fivepaisa.api.auth_api import authenticate_redirect, build_login_url
+
+            if not request.args:
+                # Start: send the browser to 5paisa's own login page, which
+                # returns here with RequestToken and our state.
+                state = _start_redirect_login(broker, account_id)
+                api_key = get_broker_api_key(account_id, broker=broker)
+                return redirect(build_login_url(api_key, _oauth_redirect_uri(broker), state))
+
+            # 5paisa's own samples differ on the case of these names.
+            returned = {name.lower(): value for name, value in request.args.items()}
+            if not _finish_redirect_login(broker, account_id, returned.get("state")):
+                return handle_auth_failure(
+                    "This 5paisa login has expired or was not started from here. "
+                    "Please connect again.",
+                    forward_url="broker.html",
+                )
+
+            auth_token, error_message = authenticate_redirect(
+                returned.get("requesttoken"), account_id=account_id
+            )
+            forward_url = "broker.html"
 
         elif request.method == "POST":
+            # Client ID + PIN + TOTP: logins made without a browser (the CMS,
+            # Flow HTTP nodes) and the form at /broker/fivepaisa/totp. The
+            # daily auto-login calls the same function directly.
             clientcode = request.form.get("userid") or request.form.get("clientid")
             broker_pin = request.form.get("pin")
             totp_code = request.form.get("totp")
@@ -208,22 +252,14 @@ def broker_callback(broker, para=None):
             if not request.args:
                 # Start: send the browser to Angel One's own login page, which
                 # returns here with auth_token, feed_token and our state.
-                state = secrets.token_urlsafe(32)
-                session["angel_login"] = {"state": state, "account_id": account_id}
+                state = _start_redirect_login(broker, account_id)
                 api_key = get_broker_api_key(account_id, broker=broker)
                 return redirect(build_login_url(api_key, _oauth_redirect_uri(broker), state))
 
             # Angel returns a live session in the URL, not a code bound to our
             # app secret. Without this check a crafted link could attach
-            # somebody else's Angel account to this one. Single use.
-            pending = session.pop("angel_login", None) or {}
-            if (
-                not pending.get("state")
-                or not secrets.compare_digest(
-                    pending["state"].encode(), request.args.get("state", "").encode()
-                )
-                or pending.get("account_id") != account_id
-            ):
+            # somebody else's Angel account to this one.
+            if not _finish_redirect_login(broker, account_id, request.args.get("state")):
                 return handle_auth_failure(
                     "This Angel One login has expired or was not started from here. "
                     "Please connect again.",

@@ -248,6 +248,12 @@ def _angel_url(account_id, api_key, redirect_uri, state):
     return build_login_url(api_key, redirect_uri, state), None
 
 
+def _fivepaisa_url(account_id, api_key, redirect_uri, state):
+    from broker.fivepaisa.api.auth_api import build_login_url
+
+    return build_login_url(api_key, redirect_uri, state), None
+
+
 def _noren_url(base_url):
     # Shoonya, Zebu and TradeSmart: BROKER_API_KEY is userid:::client_id.
     def build(account_id, api_key, redirect_uri, state):
@@ -258,6 +264,7 @@ def _noren_url(base_url):
 
 LOGIN_URL_BUILDERS = {
     "angel": _angel_url,
+    "fivepaisa": _fivepaisa_url,
     "zerodha": _zerodha_url,
     "upstox": _upstox_url,
     "fyers": _fyers_url,
@@ -350,6 +357,13 @@ def exchange_callback(broker, account_id, params, redirect_uri):
 
         auth_token, feed_token, user_id, error = authenticate_redirect(
             token, _first(params, "feed_token"), account_id=account_id
+        )
+    elif broker == "fivepaisa":
+        # broker_auth_functions holds the PIN and TOTP login for this broker.
+        from broker.fivepaisa.api.auth_api import authenticate_redirect
+
+        auth_token, error = authenticate_redirect(
+            _first(params, "RequestToken", "requestToken", "request_token"), account_id=account_id
         )
     elif broker in ("shoonya", "zebu", "tradesmart"):
         code = _first(params, "code", "request_token", "request-token")

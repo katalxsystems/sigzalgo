@@ -1435,6 +1435,7 @@ Study these implementations for the pattern closest to your broker:
 | **OAuth2 + checksum** | `broker/fyers/` | SHA-256 checksum in auth |
 | **TOTP credentials** | `broker/mstock/` | Password + TOTP |
 | **Redirect returning the session** | `broker/angel/` | Tokens arrive in the callback URL; state checked, then verified against the profile |
+| **Redirect plus PIN/TOTP** | `broker/fivepaisa/` | Browser logins use the broker's page; unattended logins post PIN and TOTP. Both exchange a request token |
 | **XTS dual-auth** | `broker/iifl/` | Interactive + market data auth |
 | **OAuth + consent** | `broker/dhan/` | Multi-step consent flow |
 | **OTP-based** | `broker/definedge/` | Server-generated OTP |
