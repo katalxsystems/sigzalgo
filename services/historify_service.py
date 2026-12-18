@@ -368,6 +368,11 @@ def download_data(
         # Store in DuckDB
         records = upsert_market_data(df, symbol, exchange, interval)
 
+        # Price matrices already read from the store are now out of date.
+        from portfolio.data import clear_price_cache
+
+        clear_price_cache()
+
         logger.info(f"Downloaded and stored {records} records for {symbol}:{exchange}:{interval}")
 
         return (

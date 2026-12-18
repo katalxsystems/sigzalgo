@@ -246,6 +246,6 @@ export const basketQueryKeys = {
    * date -- pass to invalidateQueries after a mutation that should refresh
    * whichever variant the user currently has open. */
   backtestAll: (id: number) => [...basketQueryKeys.all, 'backtest', id] as const,
-  backtest: (id: number, source: PriceSource = 'api', endDate?: string | null) =>
+  backtest: (id: number, source: PriceSource = 'db', endDate?: string | null) =>
     [...basketQueryKeys.backtestAll(id), source, endDate ?? 'latest'] as const,
 }

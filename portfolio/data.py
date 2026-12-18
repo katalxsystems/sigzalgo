@@ -158,6 +158,12 @@ def split_artifacts(
     return out
 
 
+#: The trading date of a stored bar. Brokers stamp daily bars at 00:00 UTC or
+#: at 00:00 IST (18:30 UTC the day before), and to_timestamp()::date would also
+#: follow the server's own timezone. Shifting to IST reads every case right.
+SESSION_SQL = "(make_timestamp(timestamp * 1000000) + interval '330 minutes')::date"
+
+
 def _closes_from_duckdb(
     symbols: list[str],
     exchanges: list[str],
@@ -183,12 +189,12 @@ def _closes_from_duckdb(
 
     sql = f"""
         select symbol,
-               to_timestamp(timestamp)::date as session,
+               {SESSION_SQL} as session,
                close
         from market_data
         where interval = ?
-          and to_timestamp(timestamp)::date >= ?::date
-          and to_timestamp(timestamp)::date <= ?::date
+          and {SESSION_SQL} >= ?::date
+          and {SESSION_SQL} <= ?::date
           and ({where})
         order by symbol, timestamp
     """

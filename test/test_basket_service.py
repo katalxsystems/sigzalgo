@@ -23,7 +23,7 @@ from portfolio.data import PriceMatrix
 
 
 @pytest.fixture(autouse=True)
-def fresh_db():
+def fresh_db(monkeypatch):
     engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False})
     basket_db.engine = engine
     basket_db.db_session = scoped_session(
@@ -31,6 +31,8 @@ def fresh_db():
     )
     basket_db.Base.query = basket_db.db_session.query_property()
     basket_db.Base.metadata.create_all(engine)
+    # The Historify fill is covered by test_basket_history.py.
+    monkeypatch.setattr(basket_service, "ensure_daily_history", lambda *_a, **_k: [])
     yield
     basket_db.db_session.remove()
 

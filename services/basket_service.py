@@ -36,6 +36,7 @@ from portfolio.engine import ScheduleEntry, run_versioned_backtest
 from portfolio.grouping import structure
 from portfolio.health import portfolio_health
 from portfolio.insights import build_findings
+from services.basket_history_service import ensure_daily_history, last_completed_day, weekdays
 from services.portfolio_service import (
     MAX_SYMBOLS,
     _allocation_path,
@@ -295,6 +296,10 @@ def run_basket_backtest(
     There is no way to start partway through a basket's timeline: the engine
     requires the first schedule entry to land on the price matrix's first
     session, and mid-history is not a state a basket was ever actually in.
+
+    ``source="db"`` (the default) calculates from Historify, first downloading
+    and storing any bars it lacks. ``"api"`` reads the broker directly and
+    stores nothing.
     """
     basket = basket_db.get_basket(user_id, basket_id)
     if basket is None:
@@ -323,6 +328,45 @@ def run_basket_backtest(
         "feed_token": feed_token,
         "broker": broker,
     }
+
+    if source == "db":
+        needed = list(zip(symbols, exchanges, strict=True))
+        if basket.get("benchmark"):
+            needed.append(
+                (basket["benchmark"].strip(), basket.get("benchmark_exchange") or "NSE_INDEX")
+            )
+        first_day = date.fromisoformat(start_date)
+        try:
+            last_day = min(date.fromisoformat(end_date), last_completed_day())
+        except ValueError:
+            return False, {"status": "error", "message": "end_date must be YYYY-MM-DD"}, 400
+        if weekdays(first_day, last_day) < 2:
+            return (
+                False,
+                {
+                    "status": "error",
+                    "message": f"This basket started on {start_date}. Performance appears after "
+                    "its second trading day has closed.",
+                },
+                422,
+            )
+        try:
+            unavailable = ensure_daily_history(needed, first_day, last_day, api_key)
+        except Exception:  # noqa: BLE001 - what is stored may still be enough
+            logger.exception("could not fill history for basket %s", basket_id)
+            unavailable = []
+        unavailable = [s for s in symbols if s.upper() in unavailable]
+        if unavailable:
+            return (
+                False,
+                {
+                    "status": "error",
+                    "message": "Price history is not available yet for "
+                    + ", ".join(unavailable)
+                    + ". Make sure your broker is connected, then try again in a minute.",
+                },
+                422,
+            )
 
     cost_config = basket.get("cost_config") or {}
     try:

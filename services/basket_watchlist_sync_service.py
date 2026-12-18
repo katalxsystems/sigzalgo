@@ -214,6 +214,7 @@ def sync_basket_watchlist(dry_run: bool = False, today: date | None = None) -> d
         bulk_remove_from_watchlist,
         get_watchlist,
     )
+    from services.basket_history_service import last_completed_day
 
     today = today or date.today()
     needed = needed_symbols()
@@ -229,9 +230,12 @@ def sync_basket_watchlist(dry_run: bool = False, today: date | None = None) -> d
     # Owned rows whose symbol is gone from both the watchlist and the baskets.
     forgotten = {key for key, row in state.items() if key not in needed and key not in to_remove}
 
+    # Never today's bar before it is final: stored mid-session it is partial, and
+    # the evening download skips a day that is already stored.
+    completed = min(today, last_completed_day())
     backfill: dict[date, list[tuple[str, str]]] = {}
     for key, start in needed.items():
-        if _needs_backfill(_first_stored_date(*key), start, state.get(key), today):
+        if start <= completed and _needs_backfill(_first_stored_date(*key), start, state.get(key), today):
             backfill.setdefault(start, []).append(key)
 
     summary = {
@@ -284,7 +288,7 @@ def sync_basket_watchlist(dry_run: bool = False, today: date | None = None) -> d
                     symbols=[{"symbol": s, "exchange": e} for s, e in keys],
                     interval=INTERVAL,
                     start_date=start.isoformat(),
-                    end_date=today.isoformat(),
+                    end_date=completed.isoformat(),
                     api_key=api_key,
                     config={"source": "basket_watchlist_sync"},
                     incremental=True,

@@ -182,10 +182,9 @@ export default function BasketDetail() {
   const [editOpen, setEditOpen] = useState(false)
   const [rebalanceOpen, setRebalanceOpen] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
-  // Matches the standalone Portfolio Backtester's own default: a live broker
-  // session is more often available than downloaded Historify bars for every
-  // symbol in an arbitrary basket.
-  const [source, setSource] = useState<PriceSource>('api')
+  // Historify: the server downloads and stores any bars it lacks before
+  // calculating, so this works for a basket nobody has downloaded yet.
+  const [source, setSource] = useState<PriceSource>('db')
 
   const basketQuery = useQuery({
     queryKey: basketQueryKeys.detail(id),
@@ -445,8 +444,8 @@ export default function BasketDetail() {
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="api">Broker API (live)</SelectItem>
                 <SelectItem value="db">Historify (local)</SelectItem>
+                <SelectItem value="api">Broker API (live)</SelectItem>
               </SelectContent>
             </Select>
           </div>
