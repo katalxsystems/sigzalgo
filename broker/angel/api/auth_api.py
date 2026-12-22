@@ -7,7 +7,7 @@ from utils.logging import get_logger
 
 logger = get_logger(__name__)
 
-PUBLISHER_LOGIN_URL = "https://smartapi.angelone.in/publisher-login/v2/login/"
+PUBLISHER_LOGIN_URL = "https://smartapi.angelone.in/publisher-login"
 PROFILE_URL = "https://apiconnect.angelone.in/rest/secure/angelbroking/user/v1/getProfile"
 
 

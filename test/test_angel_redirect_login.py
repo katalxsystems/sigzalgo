@@ -65,7 +65,7 @@ def test_connecting_sends_the_browser_to_angel(visit):
     response, sess = visit()
     url = urlparse(response.location)
     query = parse_qs(url.query)
-    assert f"{url.scheme}://{url.netloc}{url.path}" == "https://smartapi.angelone.in/publisher-login/v2/login/"
+    assert f"{url.scheme}://{url.netloc}{url.path}" == "https://smartapi.angelone.in/publisher-login"
     assert query["api_key"] == ["KEY"]
     assert query["redirect_url"] == ["https://algo.example/angel/callback"]
     assert query["state"] == [sess["angel_login"]["state"]]
