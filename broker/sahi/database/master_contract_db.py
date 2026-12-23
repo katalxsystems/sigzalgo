@@ -23,50 +23,32 @@ NCOM contracts, but Sahi's order API rejects commodity orders and its market
 data enum has no commodity segment.
 """
 
-import os
 import re
 from io import StringIO
 
 import numpy as np
 import pandas as pd
-from sqlalchemy import Column, Float, Index, Integer, Sequence, String
-from sqlalchemy.ext.declarative import declarative_base
-from sqlalchemy.orm import scoped_session, sessionmaker
 
 from broker.sahi.api.baseurl import SCRIP_MASTER_URL, USER_AGENT
-from database.engine_factory import create_db_engine
 from extensions import socketio
 from utils.httpx_client import get_httpx_client
 from utils.logging import get_logger
 
 logger = get_logger(__name__)
 
-DATABASE_URL = os.getenv("DATABASE_URL")
-
-engine = create_db_engine(DATABASE_URL)
-db_session = scoped_session(sessionmaker(autocommit=False, autoflush=False, bind=engine))
-Base = declarative_base()
-Base.query = db_session.query_property()
-
-
-class SymToken(Base):
-    __tablename__ = "symtoken"
-    id = Column(Integer, Sequence("symtoken_id_seq"), primary_key=True)
-    symbol = Column(String, nullable=False, index=True)
-    brsymbol = Column(String, nullable=False, index=True)
-    name = Column(String)
-    exchange = Column(String, index=True)
-    brexchange = Column(String, index=True)
-    token = Column(String, index=True)
-    expiry = Column(String)
-    strike = Column(Float)
-    lotsize = Column(Integer)
-    instrumenttype = Column(String)
-    tick_size = Column(Float)
-    contract_value = Column(Float)
-
-    __table_args__ = (Index("idx_symbol_exchange", "symbol", "exchange"),)
-
+# symtoken's engine, session and model are shared by every broker
+# (database.symbol), which scopes each query, delete and insert to the rows of
+# the broker running this code -- see database.broker_context. A private model
+# here bypassed that: its delete ran without a broker filter, so every Sahi
+# download erased every other broker's master contract, and its inserts had no
+# broker column at all.
+from database.symbol import (  # noqa: E402
+    Base,
+    SymToken,
+    db_session,
+    engine,
+    insert_symtokens_in_batches,
+)
 
 SUPPORTED_SEGMENTS = ("NSE", "BSE", "NFO", "BFO")
 
@@ -184,14 +166,9 @@ def copy_from_dataframe(df):
     """Bulk insert the processed rows in batches."""
     logger.info("Performing Bulk Insert")
     data_dict = df.to_dict(orient="records")
-    batch_size = 10000
     try:
-        total = len(data_dict)
-        for i in range(0, total, batch_size):
-            db_session.bulk_insert_mappings(SymToken, data_dict[i : i + batch_size])
-            db_session.flush()
-        db_session.commit()
-        logger.info(f"Bulk insert completed successfully with {total} records.")
+        insert_symtokens_in_batches(data_dict)
+        logger.info(f"Bulk insert completed successfully with {len(data_dict)} records.")
     except Exception:
         db_session.rollback()
         logger.exception("Error during Sahi master contract bulk insert")
