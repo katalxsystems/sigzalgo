@@ -225,6 +225,12 @@ class PriceAlertDeactivateSchema(Schema):
     apikey = fields.Str(required=True, validate=validate.Length(min=1, max=256))
 
 
+class PriceAlertListSchema(Schema):
+    apikey = fields.Str(required=True, validate=validate.Length(min=1, max=256))
+    status = fields.Str(load_default="all", validate=validate.OneOf(("active", "all")))
+    limit = fields.Int(load_default=100, validate=validate.Range(min=1, max=200))
+
+
 class HistorySchema(Schema):
     apikey = fields.Str(required=True, validate=validate.Length(min=1, max=256))
     symbol = fields.Str(required=True)

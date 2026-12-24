@@ -20,6 +20,7 @@ instead — this endpoint is the plain, one-condition case.
 
 ```http
 POST http://127.0.0.1:5000/api/v1/pricealert/create
+POST http://127.0.0.1:5000/api/v1/pricealert/list
 POST http://127.0.0.1:5000/api/v1/pricealert/<int:workflow_id>/deactivate
 ```
 
@@ -95,6 +96,56 @@ curl -X POST http://127.0.0.1:5000/api/v1/pricealert/create \
   "triggered_at": "2026-09-12T09:18:02.221100"
 }
 ```
+
+## List
+
+The alerts `/create` made for the caller's account, newest first. Only
+alerts built by this endpoint are listed: price-breach watches and workflows
+built by hand in the Flow editor are left out.
+
+```bash
+curl -X POST http://127.0.0.1:5000/api/v1/pricealert/list \
+  -H 'Content-Type: application/json' \
+  -d '{"apikey": "<your_app_apikey>", "status": "all", "limit": 100}'
+```
+
+```json
+{
+  "status": "success",
+  "data": [
+    {
+      "workflow_id": 3,
+      "name": "IRCTC crosses_above 458.7",
+      "symbol": "IRCTC",
+      "exchange": "NSE",
+      "condition": "crosses_above",
+      "price": 458.7,
+      "trigger": "once",
+      "expiration": "1d",
+      "message": "IRCTC crossing 458.70",
+      "status": "triggered",
+      "is_active": false,
+      "trigger_count": 1,
+      "last_triggered_at": "2026-09-12T03:48:02.221100+00:00",
+      "last_trigger_status": "completed",
+      "created_at": "2026-09-12T03:40:11+00:00"
+    }
+  ]
+}
+```
+
+`status` per alert:
+
+| status | Meaning |
+|--------|---------|
+| `active` | Armed and inside its expiration window |
+| `expired` | Its expiration window has passed; no longer watching |
+| `triggered` | A `once` alert that fired |
+| `cancelled` | Deactivated before firing, or an `every_time` alert that was stopped |
+
+Request fields: `status` is `all` (default) or `active` (armed alerts only);
+`limit` is 1-200 (default 100). Timestamps are UTC. Rate-limited with the
+ordinary `API_RATE_LIMIT`, not the create/deactivate limit.
 
 ## Deactivate
 
