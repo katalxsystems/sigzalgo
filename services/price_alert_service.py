@@ -18,15 +18,30 @@ reused as-is for manual/operator cancellation rather than duplicated.
 """
 
 import json
+from datetime import UTC, datetime
 from typing import Any
 
 from database.flow_db import activate_workflow as db_activate_workflow
 from database.flow_db import create_workflow as db_create_workflow
-from database.flow_db import owner_for_api_key, update_workflow
-from services.flow_price_monitor_service import get_flow_price_monitor
+from database.flow_db import (
+    get_price_breach_workflow_ids,
+    get_workflow_executions,
+    get_workflows_for_account,
+    owner_for_api_key,
+    update_workflow,
+)
+from services.flow_price_monitor_service import FlowPriceMonitor, get_flow_price_monitor
 from utils.logging import get_logger
 
 logger = get_logger(__name__)
+
+# Every workflow create_and_activate() builds carries this description
+# prefix; list_for_api_key() uses it to tell those apart from the other
+# priceAlert-triggered workflows an account may have built in the Flow editor.
+DESCRIPTION_PREFIX = "Price alert: "
+
+# Executions looked at per alert when counting how often it fired.
+_EXECUTIONS_COUNTED = 50
 
 
 def create_and_activate(
@@ -60,7 +75,7 @@ def create_and_activate(
     # to exist before update_workflow() can target it.
     workflow = db_create_workflow(
         name=display_name,
-        description=f"Price alert: {symbol}@{exchange} {condition} {price}",
+        description=f"{DESCRIPTION_PREFIX}{symbol}@{exchange} {condition} {price}",
         nodes=[],
         edges=[],
         account_id=account_id,
@@ -145,3 +160,116 @@ def create_and_activate(
         },
         201,
     )
+
+
+def _iso(value: datetime | None) -> str | None:
+    """A DB timestamp as ISO-8601 UTC. SQLite hands back naive datetimes for
+    timezone-aware columns; those were written as UTC (func.now())."""
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=UTC)
+    return value.astimezone(UTC).isoformat()
+
+
+def _alert_status(workflow, trigger: str, expiration: str, fired: int, now: datetime) -> str:
+    """One of: active, expired, triggered, cancelled.
+
+    - active:    still armed and inside its expiration window.
+    - expired:   is_active is still set, but the window has passed -- the price
+                 monitor drops an expired watch without touching the DB flag.
+    - triggered: a one-shot alert that fired (Flow switches those off itself).
+    - cancelled: switched off with no fire, or an every_time alert stopped by
+                 hand (whether or not it fired before that).
+    """
+    if workflow.is_active:
+        window = FlowPriceMonitor._EXPIRATION_WINDOWS.get(expiration)
+        created = workflow.created_at
+        if window is not None and created is not None:
+            if created.tzinfo is None:
+                created = created.replace(tzinfo=UTC)
+            if now - created >= window:
+                return "expired"
+        return "active"
+    if trigger == "once" and fired:
+        return "triggered"
+    return "cancelled"
+
+
+def list_for_api_key(
+    api_key: str, status: str = "all", limit: int = 100
+) -> tuple[bool, dict[str, Any], int]:
+    """The price alerts create_and_activate() made for this apikey's account,
+    newest first.
+
+    Scoped to the caller's account -- the same boundary deactivate_one()
+    enforces, since a workflow runs with (and is checked against) its
+    account's current key. Only workflows this module built are listed
+    (DESCRIPTION_PREFIX plus a priceAlert trigger), never price-breach
+    watches or anything built by hand in the Flow editor.
+
+    status: "active" (still armed only) or "all".
+    Returns (success, response_data, status_code).
+    """
+    account_id, _owner = owner_for_api_key(api_key)
+    if not account_id:
+        return False, {"status": "error", "message": "Invalid openalgo apikey"}, 403
+
+    breach_ids = set(get_price_breach_workflow_ids() or [])
+    now = datetime.now(UTC)
+    alerts = []
+
+    workflows = sorted(
+        get_workflows_for_account(account_id), key=lambda wf: wf.id, reverse=True
+    )
+    for wf in workflows:
+        if len(alerts) >= limit:
+            break
+        if wf.id in breach_ids or not (wf.description or "").startswith(DESCRIPTION_PREFIX):
+            continue
+        trigger_node = next(
+            (n for n in (wf.nodes or []) if n.get("type") == "priceAlert"), None
+        )
+        if not trigger_node:
+            continue
+
+        data = trigger_node.get("data") or {}
+        trigger = data.get("trigger") or "once"
+        expiration = data.get("expiration") or "none"
+
+        executions = get_workflow_executions(wf.id, limit=_EXECUTIONS_COUNTED)
+        fired = len(executions)
+        last = executions[0] if executions else None
+
+        alert_status = _alert_status(wf, trigger, expiration, fired, now)
+        if status == "active" and alert_status != "active":
+            continue
+
+        try:
+            price = float(data.get("price"))
+        except (TypeError, ValueError):
+            price = None
+
+        alerts.append(
+            {
+                "workflow_id": wf.id,
+                "name": wf.name,
+                "symbol": data.get("symbol", ""),
+                "exchange": data.get("exchange", ""),
+                "condition": data.get("condition", ""),
+                "price": price,
+                "trigger": trigger,
+                "expiration": expiration,
+                "message": data.get("message", ""),
+                "status": alert_status,
+                "is_active": bool(wf.is_active),
+                "trigger_count": fired,
+                "last_triggered_at": _iso(
+                    (last.started_at or last.completed_at) if last else None
+                ),
+                "last_trigger_status": last.status if last else None,
+                "created_at": _iso(wf.created_at),
+            }
+        )
+
+    return True, {"status": "success", "data": alerts}, 200
