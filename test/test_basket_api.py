@@ -64,6 +64,7 @@ def holdings_body(**overrides):
         ("/basket/delete", {"apikey": "key", "basket_id": 1}),
         ("/basket/backtest", {"apikey": "key", "basket_id": 1}),
         ("/basket/transfer", {"apikey": "key", "target_apikey": "other", "basket_id": 1}),
+        ("/basket/allocate", {"apikey": "key", "basket_id": 1, "amount": 100000}),
     ],
 )
 def test_every_endpoint_rejects_an_invalid_api_key(client, monkeypatch, path, body):
@@ -302,3 +303,53 @@ def test_transfer_of_a_basket_the_caller_does_not_own_is_a_404(client, monkeypat
 
     assert response.status_code == 404
     assert response.get_json()["message"] == "Basket not found"
+
+
+def test_allocate_resolves_owner_and_passes_amount_version_and_fill(client, monkeypatch):
+    monkeypatch.setattr(basket_api, "verify_api_key", lambda _key: "alice_fivepaisa_abc")
+    monkeypatch.setattr(basket_api, "get_owner_username", lambda account_id: "alice")
+
+    captured = {}
+
+    def allocate(user_id, basket_id, amount, **kwargs):
+        captured.update(user_id=user_id, basket_id=basket_id, amount=amount, **kwargs)
+        return True, {"status": "success", "holdings": []}, 200
+
+    monkeypatch.setattr(basket_api, "allocate_basket", allocate)
+
+    response = client.post(
+        "/basket/allocate",
+        json={
+            "apikey": "key",
+            "basket_id": 7,
+            "amount": 250000,
+            "version_number": 2,
+            "fill_leftover": True,
+        },
+    )
+
+    assert response.status_code == 200
+    assert captured == {
+        "user_id": "alice",
+        "basket_id": 7,
+        "amount": 250000.0,
+        "api_key": "key",
+        "version_number": 2,
+        "fill_leftover": True,
+    }
+
+
+@pytest.mark.parametrize("amount", [0, -100, "lots"])
+def test_allocate_refuses_an_amount_that_is_not_positive(client, monkeypatch, amount):
+    monkeypatch.setattr(basket_api, "verify_api_key", lambda _key: "alice_fivepaisa_abc")
+    monkeypatch.setattr(basket_api, "get_owner_username", lambda account_id: "alice")
+
+    def should_not_run(*_a, **_k):
+        raise AssertionError("allocate_basket must not run for an invalid amount")
+
+    monkeypatch.setattr(basket_api, "allocate_basket", should_not_run)
+
+    response = client.post(
+        "/basket/allocate", json={"apikey": "key", "basket_id": 7, "amount": amount}
+    )
+    assert response.status_code == 400

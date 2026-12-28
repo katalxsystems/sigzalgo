@@ -128,6 +128,14 @@ Multi-leg options strategies with end-to-end risk management, plus a signal-driv
 
 The module also exposes a public webhook at `POST /strategy/webhook/<token>`, which is **not** under `/api/v1` and takes no `apikey`: the URL token identifies the strategy. It is documented on the [webhook page](./strategy-services/webhook.md) and is not counted in the v1 inventory above.
 
+### Portfolio Baskets
+
+Saved, versioned equity baskets (NSE/BSE). A basket that is not yours returns 404.
+
+| Method | Path | Documentation |
+|---|---|---|
+| POST | `/basket/allocate` | [Shares an amount buys, by weight](./basket-services/allocate.md) |
+
 ### Messaging
 
 | Method | Path | Documentation |

@@ -23,6 +23,7 @@ from marshmallow import Schema, ValidationError, fields, validate
 from database.auth_db import get_auth_token_broker, get_owner_username, verify_api_key
 from limiter import limiter
 from portfolio.data import BENCHMARK_EXCHANGES
+from services.basket_allocation_service import allocate_basket
 from services.basket_service import (
     add_rebalance,
     create_basket,
@@ -172,12 +173,23 @@ class BasketBacktestSchema(Schema):
     source = fields.Str(load_default="db", validate=validate.OneOf(["db", "api"]))
 
 
+class BasketAllocateSchema(Schema):
+    apikey = fields.Str(required=True, validate=validate.Length(min=1, max=256))
+    basket_id = fields.Int(required=True)
+    amount = fields.Float(
+        required=True, validate=validate.Range(min=0, min_inclusive=False, max=1e11)
+    )
+    version_number = fields.Int(load_default=None, allow_none=True, validate=validate.Range(min=1))
+    fill_leftover = fields.Bool(load_default=False)
+
+
 create_schema = BasketCreateSchema()
 id_schema = BasketIdSchema()
 rebalance_schema = BasketRebalanceSchema()
 update_schema = BasketUpdateSchema()
 transfer_schema = BasketTransferSchema()
 backtest_schema = BasketBacktestSchema()
+allocate_schema = BasketAllocateSchema()
 
 
 def _dispatch(ok: bool, payload: dict, status: int):
@@ -390,5 +402,37 @@ class BasketBacktest(Resource):
             auth_token=auth_token,
             feed_token=feed_token,
             broker=broker,
+        )
+        return _dispatch(_ok, payload, status)
+
+
+@api.route("/allocate", strict_slashes=False)
+class BasketAllocate(Resource):
+    @limiter.limit(API_RATE_LIMIT)
+    def post(self):
+        """Whole-share quantities an amount buys of a basket, at live prices.
+
+        Uses the latest version unless ``version_number`` is given. Prices are
+        last traded prices from the API key's broker session. Quantities are
+        rounded down; ``fill_leftover`` spends the remainder on one more share
+        of holdings left well below their target weight.
+        """
+        try:
+            data = allocate_schema.load(request.json or {})
+        except ValidationError as err:
+            return _failure(err.messages, 400)
+
+        api_key = data["apikey"]
+        user_id, error = _resolve_owner(api_key)
+        if error:
+            return error
+
+        _ok, payload, status = allocate_basket(
+            user_id,
+            data["basket_id"],
+            data["amount"],
+            api_key=api_key,
+            version_number=data["version_number"],
+            fill_leftover=data["fill_leftover"],
         )
         return _dispatch(_ok, payload, status)
