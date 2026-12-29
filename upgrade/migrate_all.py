@@ -96,6 +96,7 @@ MIGRATIONS = [
     ("migrate_broker_credentials_market.py", "Per-Account Market-Data Credentials"),
     ("migrate_menu_visibility.py", "Profile Menu Visibility Settings"),
     ("migrate_symtoken_broker.py", "Per-Broker Master Contracts (symtoken.broker)"),
+    ("migrate_basket_ledger.py", "Portfolio Basket Ledger (trades per basket)"),
 ]
 
 # Legacy migrations historically used non-zero exits for best-effort warnings,

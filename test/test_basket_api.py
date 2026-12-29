@@ -65,6 +65,17 @@ def holdings_body(**overrides):
         ("/basket/backtest", {"apikey": "key", "basket_id": 1}),
         ("/basket/transfer", {"apikey": "key", "target_apikey": "other", "basket_id": 1}),
         ("/basket/allocate", {"apikey": "key", "basket_id": 1, "amount": 100000}),
+        (
+            "/basket/ledger/record",
+            {
+                "apikey": "key",
+                "basket_id": 1,
+                "entries": [{"symbol": "INFY", "side": "BUY", "quantity": 1, "price": 1500}],
+            },
+        ),
+        ("/basket/ledger/get", {"apikey": "key", "basket_id": 1}),
+        ("/basket/ledger/delete", {"apikey": "key", "basket_id": 1, "entry_id": 3}),
+        ("/basket/rebalance/preview", {"apikey": "key", "basket_id": 1}),
     ],
 )
 def test_every_endpoint_rejects_an_invalid_api_key(client, monkeypatch, path, body):
@@ -351,5 +362,147 @@ def test_allocate_refuses_an_amount_that_is_not_positive(client, monkeypatch, am
 
     response = client.post(
         "/basket/allocate", json={"apikey": "key", "basket_id": 7, "amount": amount}
+    )
+    assert response.status_code == 400
+
+
+def _alice(monkeypatch):
+    monkeypatch.setattr(basket_api, "verify_api_key", lambda _key: "alice_fivepaisa_abc")
+    monkeypatch.setattr(basket_api, "get_owner_username", lambda account_id: "alice")
+
+
+def _capture(monkeypatch, name):
+    captured = {}
+
+    def fake(*args, **kwargs):
+        captured["args"] = args
+        captured.update(kwargs)
+        return True, {"status": "success"}, 200
+
+    monkeypatch.setattr(basket_api, name, fake)
+    return captured
+
+
+def test_ledger_record_passes_validated_entries(client, monkeypatch):
+    _alice(monkeypatch)
+    captured = _capture(monkeypatch, "record_trades")
+
+    response = client.post(
+        "/basket/ledger/record",
+        json={
+            "apikey": "key",
+            "basket_id": 7,
+            "entries": [
+                {
+                    "symbol": "INFY",
+                    "side": "buy",
+                    "quantity": 10,
+                    "price": 1500.5,
+                    "charges": 12.4,
+                    "trade_date": "2026-12-01",
+                    "external_id": "T-1",
+                }
+            ],
+        },
+    )
+
+    assert response.status_code == 200
+    user_id, basket_id, entries = captured["args"]
+    assert (user_id, basket_id) == ("alice", 7)
+    (entry,) = entries
+    assert entry["exchange"] == "NSE" and entry["source"] == "external"
+    assert entry["trade_date"].isoformat() == "2026-12-01"
+    assert entry["external_id"] == "T-1" and entry["charges"] == 12.4
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"quantity": 0},
+        {"price": 0},
+        {"side": "SHORT"},
+        {"exchange": "NFO"},
+        {"trade_date": "29-12-2026"},
+        {"source": "magic"},
+    ],
+)
+def test_ledger_record_refuses_a_bad_entry(client, monkeypatch, bad):
+    _alice(monkeypatch)
+    monkeypatch.setattr(
+        basket_api, "record_trades", lambda *a, **k: (_ for _ in ()).throw(AssertionError)
+    )
+    entry = {"symbol": "INFY", "side": "BUY", "quantity": 1, "price": 1500, **bad}
+    response = client.post(
+        "/basket/ledger/record", json={"apikey": "key", "basket_id": 7, "entries": [entry]}
+    )
+    assert response.status_code == 400
+
+
+def test_ledger_get_and_delete_resolve_the_owner(client, monkeypatch):
+    _alice(monkeypatch)
+    got = _capture(monkeypatch, "get_ledger")
+    deleted = _capture(monkeypatch, "delete_trade")
+
+    assert (
+        client.post("/basket/ledger/get", json={"apikey": "k", "basket_id": 7}).status_code == 200
+    )
+    assert got["args"] == ("alice", 7)
+    response = client.post(
+        "/basket/ledger/delete", json={"apikey": "k", "basket_id": 7, "entry_id": 3}
+    )
+    assert response.status_code == 200
+    assert deleted["args"] == ("alice", 7, 3)
+
+
+def test_rebalance_preview_passes_every_input_through(client, monkeypatch):
+    _alice(monkeypatch)
+    captured = _capture(monkeypatch, "preview_rebalance")
+
+    response = client.post(
+        "/basket/rebalance/preview",
+        json={
+            "apikey": "key",
+            "basket_id": 7,
+            "mode": "repair",
+            "version_number": 2,
+            "cash": 5000,
+            "holdings": [{"symbol": "INFY", "quantity": 10}],
+            "open_orders": [{"symbol": "TCS", "side": "BUY", "quantity": 2}],
+            "prices": [{"symbol": "INFY", "price": 1500}],
+            "cost_config": {"charges": {"brokerage": {"flat": 20}}, "gst_rate": 0.18},
+            "drift_band": 1.5,
+            "min_trade_value": 500,
+        },
+    )
+
+    assert response.status_code == 200
+    assert captured["args"] == ("alice", 7)
+    assert captured["api_key"] == "key"
+    assert captured["mode"] == "repair" and captured["version_number"] == 2
+    assert captured["cash"] == 5000
+    assert captured["holdings"] == [{"symbol": "INFY", "exchange": "NSE", "quantity": 10}]
+    assert captured["open_orders"] == [
+        {"symbol": "TCS", "exchange": "NSE", "side": "BUY", "quantity": 2}
+    ]
+    assert captured["prices"] == [{"symbol": "INFY", "exchange": None, "price": 1500}]
+    assert captured["cost_config"] == {"charges": {"brokerage": {"flat": 20}}, "gst_rate": 0.18}
+    assert captured["drift_band"] == 1.5 and captured["min_trade_value"] == 500
+
+
+def test_rebalance_preview_defaults_to_the_ledger_and_rebalance_mode(client, monkeypatch):
+    _alice(monkeypatch)
+    captured = _capture(monkeypatch, "preview_rebalance")
+
+    client.post("/basket/rebalance/preview", json={"apikey": "key", "basket_id": 7})
+
+    assert captured["mode"] == "rebalance"
+    assert captured["holdings"] is None  # None means read the ledger
+    assert captured["cash"] == 0 and captured["open_orders"] == []
+
+
+def test_rebalance_preview_refuses_an_unknown_mode(client, monkeypatch):
+    _alice(monkeypatch)
+    response = client.post(
+        "/basket/rebalance/preview", json={"apikey": "key", "basket_id": 7, "mode": "yolo"}
     )
     assert response.status_code == 400

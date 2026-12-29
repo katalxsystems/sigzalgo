@@ -21,9 +21,12 @@ from flask_restx import Namespace, Resource
 from marshmallow import Schema, ValidationError, fields, validate
 
 from database.auth_db import get_auth_token_broker, get_owner_username, verify_api_key
+from database.basket_db import LEDGER_SOURCES, MAX_LEDGER_ENTRIES_PER_CALL
 from limiter import limiter
 from portfolio.data import BENCHMARK_EXCHANGES
 from services.basket_allocation_service import allocate_basket
+from services.basket_ledger_service import delete_trade, get_ledger, record_trades
+from services.basket_rebalance_service import preview_rebalance
 from services.basket_service import (
     add_rebalance,
     create_basket,
@@ -183,6 +186,104 @@ class BasketAllocateSchema(Schema):
     fill_leftover = fields.Bool(load_default=False)
 
 
+SIDES = ["BUY", "SELL", "buy", "sell"]
+QUANTITY_MAX = 10_000_000
+PRICE_MAX = 1e8
+
+
+class LedgerEntrySchema(Schema):
+    symbol = fields.Str(required=True, validate=validate.Length(min=1, max=64))
+    exchange = fields.Str(load_default="NSE", validate=validate.OneOf(PORTFOLIO_EXCHANGES))
+    side = fields.Str(required=True, validate=validate.OneOf(SIDES))
+    quantity = fields.Int(required=True, validate=validate.Range(min=1, max=QUANTITY_MAX))
+    price = fields.Float(
+        required=True, validate=validate.Range(min=0, min_inclusive=False, max=PRICE_MAX)
+    )
+    charges = fields.Float(load_default=0.0, validate=validate.Range(min=0, max=1e9))
+    trade_date = fields.Date(load_default=None, allow_none=True)
+    external_id = fields.Str(load_default=None, allow_none=True, validate=validate.Length(max=100))
+    order_id = fields.Str(load_default=None, allow_none=True, validate=validate.Length(max=100))
+    source = fields.Str(load_default="external", validate=validate.OneOf(LEDGER_SOURCES))
+    note = fields.Str(load_default=None, allow_none=True, validate=validate.Length(max=500))
+
+
+class LedgerRecordSchema(Schema):
+    apikey = fields.Str(required=True, validate=validate.Length(min=1, max=256))
+    basket_id = fields.Int(required=True)
+    entries = fields.List(
+        fields.Nested(LedgerEntrySchema),
+        required=True,
+        validate=validate.Length(min=1, max=MAX_LEDGER_ENTRIES_PER_CALL),
+    )
+
+
+class LedgerDeleteSchema(Schema):
+    apikey = fields.Str(required=True, validate=validate.Length(min=1, max=256))
+    basket_id = fields.Int(required=True)
+    entry_id = fields.Int(required=True)
+
+
+class HeldSchema(Schema):
+    symbol = fields.Str(required=True, validate=validate.Length(min=1, max=64))
+    exchange = fields.Str(load_default="NSE", validate=validate.OneOf(PORTFOLIO_EXCHANGES))
+    quantity = fields.Int(required=True, validate=validate.Range(min=0, max=QUANTITY_MAX))
+
+
+class OpenOrderSchema(Schema):
+    symbol = fields.Str(required=True, validate=validate.Length(min=1, max=64))
+    exchange = fields.Str(load_default="NSE", validate=validate.OneOf(PORTFOLIO_EXCHANGES))
+    side = fields.Str(required=True, validate=validate.OneOf(SIDES))
+    #: Still unfilled. A partly filled order counts only its unfilled part,
+    #: and its filled part goes in the ledger.
+    quantity = fields.Int(required=True, validate=validate.Range(min=1, max=QUANTITY_MAX))
+
+
+class PriceSchema(Schema):
+    symbol = fields.Str(required=True, validate=validate.Length(min=1, max=64))
+    exchange = fields.Str(load_default=None, allow_none=True)
+    price = fields.Float(
+        required=True, validate=validate.Range(min=0, min_inclusive=False, max=PRICE_MAX)
+    )
+
+
+class CostConfigSchema(Schema):
+    cost_model = fields.Str(validate=validate.OneOf(["indian_equity", "flat_bps"]))
+    brokerage_pct = fields.Float(validate=validate.Range(min=0, max=0.05))
+    cost_exchange = fields.Str(validate=validate.OneOf(PORTFOLIO_EXCHANGES))
+    charges = fields.Dict(
+        keys=fields.Str(),
+        values=fields.Dict(keys=fields.Str(), values=fields.Float(allow_none=True)),
+    )
+    gst_rate = fields.Float(allow_none=True, validate=validate.Range(min=0, max=1))
+    cost_bps = fields.Float(validate=validate.Range(min=0, max=1000))
+    slippage = fields.Float(validate=validate.Range(min=0, max=0.1))
+
+
+class RebalancePreviewSchema(Schema):
+    apikey = fields.Str(required=True, validate=validate.Length(min=1, max=256))
+    basket_id = fields.Int(required=True)
+    mode = fields.Str(load_default="rebalance", validate=validate.OneOf(["rebalance", "repair"]))
+    version_number = fields.Int(load_default=None, allow_none=True, validate=validate.Range(min=1))
+    cash = fields.Float(load_default=0.0, validate=validate.Range(min=-1e11, max=1e11))
+    holdings = fields.List(
+        fields.Nested(HeldSchema),
+        load_default=None,
+        allow_none=True,
+        validate=validate.Length(max=MAX_SYMBOLS * 4),
+    )
+    open_orders = fields.List(
+        fields.Nested(OpenOrderSchema),
+        load_default=list,
+        validate=validate.Length(max=MAX_SYMBOLS * 4),
+    )
+    prices = fields.List(
+        fields.Nested(PriceSchema), load_default=list, validate=validate.Length(max=MAX_SYMBOLS * 4)
+    )
+    cost_config = fields.Nested(CostConfigSchema, load_default=None, allow_none=True)
+    drift_band = fields.Float(load_default=0.0, validate=validate.Range(min=0, max=100))
+    min_trade_value = fields.Float(load_default=0.0, validate=validate.Range(min=0, max=1e11))
+
+
 create_schema = BasketCreateSchema()
 id_schema = BasketIdSchema()
 rebalance_schema = BasketRebalanceSchema()
@@ -190,6 +291,9 @@ update_schema = BasketUpdateSchema()
 transfer_schema = BasketTransferSchema()
 backtest_schema = BasketBacktestSchema()
 allocate_schema = BasketAllocateSchema()
+ledger_record_schema = LedgerRecordSchema()
+ledger_delete_schema = LedgerDeleteSchema()
+preview_schema = RebalancePreviewSchema()
 
 
 def _dispatch(ok: bool, payload: dict, status: int):
@@ -434,5 +538,96 @@ class BasketAllocate(Resource):
             api_key=api_key,
             version_number=data["version_number"],
             fill_leftover=data["fill_leftover"],
+        )
+        return _dispatch(_ok, payload, status)
+
+
+@api.route("/ledger/record", strict_slashes=False)
+class BasketLedgerRecord(Resource):
+    @limiter.limit(API_RATE_LIMIT)
+    def post(self):
+        """Record trades made for a basket, wherever they were placed. All or none."""
+        try:
+            data = ledger_record_schema.load(request.json or {})
+        except ValidationError as err:
+            return _failure(err.messages, 400)
+
+        user_id, error = _resolve_owner(data["apikey"])
+        if error:
+            return error
+
+        _ok, payload, status = record_trades(user_id, data["basket_id"], data["entries"])
+        return _dispatch(_ok, payload, status)
+
+
+@api.route("/ledger/get", strict_slashes=False)
+class BasketLedgerGet(Resource):
+    @limiter.limit(API_RATE_LIMIT)
+    def post(self):
+        """A basket's recorded trades and the holdings they add up to."""
+        try:
+            data = id_schema.load(request.json or {})
+        except ValidationError as err:
+            return _failure(err.messages, 400)
+
+        user_id, error = _resolve_owner(data["apikey"])
+        if error:
+            return error
+
+        _ok, payload, status = get_ledger(user_id, data["basket_id"])
+        return _dispatch(_ok, payload, status)
+
+
+@api.route("/ledger/delete", strict_slashes=False)
+class BasketLedgerDelete(Resource):
+    @limiter.limit(API_RATE_LIMIT)
+    def post(self):
+        """Remove one trade recorded in error."""
+        try:
+            data = ledger_delete_schema.load(request.json or {})
+        except ValidationError as err:
+            return _failure(err.messages, 400)
+
+        user_id, error = _resolve_owner(data["apikey"])
+        if error:
+            return error
+
+        _ok, payload, status = delete_trade(user_id, data["basket_id"], data["entry_id"])
+        return _dispatch(_ok, payload, status)
+
+
+@api.route("/rebalance/preview", strict_slashes=False)
+class BasketRebalancePreview(Resource):
+    @limiter.limit(API_RATE_LIMIT)
+    def post(self):
+        """The orders that rebalance or repair a basket. Places nothing.
+
+        Holdings come from the basket's ledger unless ``holdings`` is sent.
+        Prices not sent are live last traded prices. Charges use the basket's
+        saved cost settings with any ``cost_config`` field overriding them.
+        """
+        try:
+            data = preview_schema.load(request.json or {})
+        except ValidationError as err:
+            return _failure(err.messages, 400)
+
+        api_key = data["apikey"]
+        user_id, error = _resolve_owner(api_key)
+        if error:
+            return error
+
+        _ok, payload, status = preview_rebalance(
+            user_id,
+            data["basket_id"],
+            api_key=api_key,
+            mode=data["mode"],
+            version_number=data["version_number"],
+            cash=data["cash"],
+            holdings=data["holdings"],
+            open_orders=data["open_orders"],
+            prices=data["prices"],
+            cost_config=data["cost_config"],
+            drift_band=data["drift_band"],
+            min_trade_value=data["min_trade_value"],
         )
         return _dispatch(_ok, payload, status)

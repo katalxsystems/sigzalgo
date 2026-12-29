@@ -18,6 +18,7 @@ Mirrors database/watchlist_db.py:
 """
 
 import json
+import threading
 from datetime import date, datetime
 
 from sqlalchemy import (
@@ -85,6 +86,14 @@ class PortfolioBasket(Base):
         cascade="all, delete-orphan",
         order_by="PortfolioBasketVersion.version_number",
     )
+    # Never read through this; it exists so deleting a basket deletes its
+    # ledger, as it does its versions, without relying on SQLite enforcing
+    # the foreign key.
+    ledger_entries = relationship(
+        "PortfolioBasketLedgerEntry",
+        back_populates="basket",
+        cascade="all, delete-orphan",
+    )
 
     __table_args__ = (UniqueConstraint("user_id", "name", name="uq_basket_user_name"),)
 
@@ -120,6 +129,60 @@ class PortfolioBasketVersion(Base):
     __table_args__ = (
         UniqueConstraint("basket_id", "version_number", name="uq_basket_version_number"),
     )
+
+
+class PortfolioBasketLedgerEntry(Base):
+    """One trade made for a basket: what the basket actually holds is their sum.
+
+    Broker holdings cover the whole demat account, so they cannot say which
+    shares are a basket's. These rows can, wherever the order was placed:
+    through OpenAlgo, at another broker, or by hand, and reported here.
+    """
+
+    __tablename__ = "portfolio_basket_ledger"
+
+    id = Column(Integer, primary_key=True)
+    basket_id = Column(
+        Integer,
+        ForeignKey("portfolio_basket.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    trade_date = Column(Date, nullable=False)
+    symbol = Column(String(64), nullable=False)
+    exchange = Column(String(16), nullable=False)
+    #: BUY or SELL.
+    side = Column(String(4), nullable=False)
+    quantity = Column(Integer, nullable=False)
+    price = Column(Float, nullable=False)
+    #: Everything paid on the trade: brokerage, STT, fees, GST, stamp duty.
+    charges = Column(Float, nullable=False, default=0.0)
+    #: The caller's own id for this trade, so reporting it twice records it
+    #: once. Unique per basket when given.
+    external_id = Column(String(100), nullable=True)
+    #: The broker's order id, for reference only.
+    order_id = Column(String(100), nullable=True)
+    #: openalgo, external, opening (holdings brought in) or adjustment.
+    source = Column(String(20), nullable=False, default="external")
+    note = Column(Text, nullable=True)
+    created_at = Column(DateTime, server_default=func.now())
+
+    basket = relationship("PortfolioBasket", back_populates="ledger_entries")
+
+    __table_args__ = (
+        UniqueConstraint("basket_id", "external_id", name="uq_basket_ledger_external_id"),
+    )
+
+
+LEDGER_SOURCES = ("openalgo", "external", "opening", "adjustment")
+
+#: Per call, so one request cannot hold the write lock for long.
+MAX_LEDGER_ENTRIES_PER_CALL = 500
+
+#: Recording checks the whole history, so two calls must not interleave
+#: between that check and the commit. Only greenlets (or, on the dev server,
+#: request threads) take it, never a real thread under eventlet.
+_ledger_lock = threading.Lock()
 
 
 def init_db():
@@ -526,3 +589,170 @@ def delete_basket(user_id: str, basket_id: int) -> bool:
         logger.exception("Could not delete basket %s for %s", basket_id, user_id)
         db_session.rollback()
         return False
+
+
+# ---- ledger: the trades made for a basket ----
+
+
+def _serialize_ledger_entry(entry: PortfolioBasketLedgerEntry) -> dict:
+    return {
+        "id": entry.id,
+        "seq": entry.id,
+        "trade_date": entry.trade_date.isoformat(),
+        "symbol": entry.symbol,
+        "exchange": entry.exchange,
+        "side": entry.side,
+        "quantity": entry.quantity,
+        "price": entry.price,
+        "charges": entry.charges or 0.0,
+        "external_id": entry.external_id,
+        "order_id": entry.order_id,
+        "source": entry.source,
+        "note": entry.note,
+        "created_at": entry.created_at.isoformat() if entry.created_at else None,
+    }
+
+
+def _owned_basket(user_id: str, basket_id: int) -> PortfolioBasket | None:
+    return db_session.query(PortfolioBasket).filter_by(id=basket_id, user_id=user_id).first()
+
+
+def _ledger_entries(basket_id: int) -> list[dict]:
+    rows = (
+        db_session.query(PortfolioBasketLedgerEntry)
+        .filter_by(basket_id=basket_id)
+        .order_by(PortfolioBasketLedgerEntry.trade_date, PortfolioBasketLedgerEntry.id)
+        .all()
+    )
+    return [_serialize_ledger_entry(row) for row in rows]
+
+
+def get_ledger(user_id: str, basket_id: int) -> dict | None:
+    """A basket's trades and the holdings they add up to, or None if not owned."""
+    from portfolio.ledger import fold_ledger
+
+    try:
+        if _owned_basket(user_id, basket_id) is None:
+            return None
+        entries = _ledger_entries(basket_id)
+        return {"entries": entries, **fold_ledger(entries)}
+    except Exception:
+        logger.exception("Could not read the ledger of basket %s for %s", basket_id, user_id)
+        db_session.rollback()
+        raise
+
+
+def record_ledger_entries(
+    user_id: str, basket_id: int, entries: list[dict]
+) -> tuple[dict | None, str | None]:
+    """Add trades to a basket's ledger, all or none.
+
+    ``entries`` are already validated: symbol and exchange upper-case, side
+    BUY or SELL, positive whole quantity, positive price, ``trade_date`` a
+    date. An entry whose ``external_id`` is already recorded, or repeats one
+    earlier in the same call, is skipped and reported, not recorded twice.
+
+    Returns ``(result, None)`` or ``(None, reason)``: ``"not_found"``,
+    ``"error"``, or a trader-facing message when an entry would sell more than
+    the basket holds at that point.
+    """
+    from portfolio.ledger import LedgerError, fold_ledger
+
+    with _ledger_lock:
+        try:
+            if _owned_basket(user_id, basket_id) is None:
+                return None, "not_found"
+
+            existing = _ledger_entries(basket_id)
+            seen = {e["external_id"] for e in existing if e["external_id"]}
+            fresh, duplicates = [], []
+            for entry in entries:
+                external_id = entry.get("external_id")
+                if external_id and external_id in seen:
+                    duplicates.append(external_id)
+                    continue
+                if external_id:
+                    seen.add(external_id)
+                fresh.append(entry)
+
+            # New rows sort after every recorded one on the same day, as they
+            # will once they have ids.
+            last = max((e["seq"] for e in existing), default=0)
+            trial = existing + [
+                {**e, "seq": last + i + 1, "trade_date": e["trade_date"].isoformat()}
+                for i, e in enumerate(fresh)
+            ]
+            try:
+                folded = fold_ledger(trial)
+            except LedgerError as err:
+                return None, str(err)
+
+            rows = [
+                PortfolioBasketLedgerEntry(
+                    basket_id=basket_id,
+                    trade_date=e["trade_date"],
+                    symbol=e["symbol"],
+                    exchange=e["exchange"],
+                    side=e["side"],
+                    quantity=e["quantity"],
+                    price=e["price"],
+                    charges=e.get("charges") or 0.0,
+                    external_id=e.get("external_id"),
+                    order_id=e.get("order_id"),
+                    source=e.get("source") or "external",
+                    note=e.get("note"),
+                )
+                for e in fresh
+            ]
+            db_session.add_all(rows)
+            db_session.commit()
+            return {
+                "recorded": [_serialize_ledger_entry(r) for r in rows],
+                "duplicates": duplicates,
+                **folded,
+            }, None
+        except Exception:
+            logger.exception("Could not record ledger entries for basket %s", basket_id)
+            db_session.rollback()
+            return None, "error"
+
+
+def delete_ledger_entry(
+    user_id: str, basket_id: int, entry_id: int
+) -> tuple[dict | None, str | None]:
+    """Remove one trade recorded in error.
+
+    Refused when the trades left would sell more than they hold, for example
+    removing the buy a later sell depends on. Same return shape as
+    ``record_ledger_entries``, with ``"entry_not_found"`` for an unknown id.
+    """
+    from portfolio.ledger import LedgerError, fold_ledger
+
+    with _ledger_lock:
+        try:
+            if _owned_basket(user_id, basket_id) is None:
+                return None, "not_found"
+            row = (
+                db_session.query(PortfolioBasketLedgerEntry)
+                .filter_by(id=entry_id, basket_id=basket_id)
+                .first()
+            )
+            if row is None:
+                return None, "entry_not_found"
+
+            remaining = [e for e in _ledger_entries(basket_id) if e["id"] != entry_id]
+            try:
+                folded = fold_ledger(remaining)
+            except LedgerError as err:
+                return None, (
+                    f"Removing this trade would leave the basket selling more than it holds. {err}"
+                )
+
+            removed = _serialize_ledger_entry(row)
+            db_session.delete(row)
+            db_session.commit()
+            return {"removed": removed, **folded}, None
+        except Exception:
+            logger.exception("Could not delete ledger entry %s of basket %s", entry_id, basket_id)
+            db_session.rollback()
+            return None, "error"

@@ -135,6 +135,10 @@ Saved, versioned equity baskets (NSE/BSE). A basket that is not yours returns 40
 | Method | Path | Documentation |
 |---|---|---|
 | POST | `/basket/allocate` | [Shares an amount buys, by weight](./basket-services/allocate.md) |
+| POST | `/basket/ledger/record` | [Record trades made for a basket](./basket-services/ledger.md) |
+| POST | `/basket/ledger/get` | [A basket's trades and holdings](./basket-services/ledger.md#holdings-and-history) |
+| POST | `/basket/ledger/delete` | [Remove a trade recorded in error](./basket-services/ledger.md#remove-a-trade) |
+| POST | `/basket/rebalance/preview` | [Orders to rebalance or repair a basket](./basket-services/rebalance-preview.md) |
 
 ### Messaging
 

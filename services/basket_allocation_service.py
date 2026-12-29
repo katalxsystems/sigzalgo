@@ -105,7 +105,15 @@ def allocate_quantities(
     }
 
 
-def _live_prices(
+def select_version(basket: dict[str, Any], version_number: int | None) -> dict[str, Any] | None:
+    """The named version of a basket, or its latest when none is named."""
+    versions = basket.get("versions") or []
+    if version_number is None:
+        return versions[-1] if versions else None
+    return next((v for v in versions if v["version_number"] == version_number), None)
+
+
+def live_prices(
     holdings: list[dict[str, Any]], api_key: str, fetch_quotes: Callable
 ) -> tuple[dict[tuple[str, str], float] | None, tuple[dict[str, Any], int] | None]:
     """Last traded prices from the caller's broker, or a trader-facing error."""
@@ -163,11 +171,7 @@ def allocate_basket(
     if basket is None:
         return False, {"status": "error", "message": "Basket not found"}, 404
 
-    versions = basket.get("versions") or []
-    if version_number is None:
-        version = versions[-1] if versions else None
-    else:
-        version = next((v for v in versions if v["version_number"] == version_number), None)
+    version = select_version(basket, version_number)
     if version is None:
         return False, {"status": "error", "message": "Basket version not found"}, 404
 
@@ -183,7 +187,7 @@ def allocate_basket(
     if not holdings:
         return False, {"status": "error", "message": "This basket version holds nothing."}, 422
 
-    prices, error = _live_prices(holdings, api_key, fetch_quotes)
+    prices, error = live_prices(holdings, api_key, fetch_quotes)
     if error:
         body, status = error
         return False, body, status
